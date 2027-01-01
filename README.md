@@ -25,6 +25,8 @@
 
 ```
 index.html + assets/   واجهة اللعبة الجاهزة (Static)
+config.js              رابط خادم المباريات (يُملأ بعد نشر الـWorker)
+worker/                خادم المباريات المجاني على Cloudflare Workers (لـGitHub Pages)
 api/actions.js         خادم المباريات ولوحات الصدارة (Vercel Serverless Function)
 vercel.json            توجيه /actions إلى الـAPI + ترويسات التخزين المؤقت
 src/                   كود المصدر الكامل (الواجهة + الخادم) للتطوير لاحقاً
@@ -67,6 +69,19 @@ git push -u origin main
 2. اربطها بالمشروع — سيضيف Vercel متغيرات `KV_REST_API_URL` و`KV_REST_API_TOKEN` تلقائياً
    (أو ضع `UPSTASH_REDIS_REST_URL` و`UPSTASH_REDIS_REST_TOKEN` يدوياً في Settings ← Environment Variables).
 3. أعد النشر (**Deployments ← Redeploy**) وستصبح المطابقة ولوحات الصدارة دائمة ومشتركة بين كل اللاعبين.
+
+## اللعب الحقيقي على GitHub Pages — خادم Cloudflare مجاني
+
+GitHub Pages يستضيف الصفحات فقط، فالمطابقة الحقيقية وتحدي الصديق ولوحات
+الصدارة تحتاج خادماً. الحل المجاني الجاهز في مجلد `worker/`:
+Cloudflare Worker + Durable Object واحد (ضمن الخطة المجانية، بلا قاعدة
+بيانات خارجية)، وCORS مضبوط على `https://omardhaif3.github.io`.
+
+1. انشر الـWorker: `cd worker && npm install && npx wrangler login && npx wrangler deploy`
+   (أو من لوحة Cloudflare — التفاصيل في `worker/README.md`).
+2. ضع رابط الـWorker في `config.js` في جذر المشروع:
+   `window.__GAMES_API_BASE__ = "https://madinatak-azka-api.<حسابك>.workers.dev";`
+3. ادفع إلى GitHub — وسيعمل اللعب الحقيقي على الموقع المنشور.
 
 ## ملاحظات
 

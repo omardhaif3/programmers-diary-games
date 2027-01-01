@@ -1,0 +1,1 @@
+{"description":"خادم «مدينتك أذكى؟» على Cloudflare Workers: مطابقة لاعبين حقيقيين، تحدي صديق، لوحات صدارة","devDependencies":{"wrangler":"^4.0.0"},"name":"madinatak-azka-api","private":true,"scripts":{"deploy":"wrangler deploy","dev":"wrangler dev"},"type":"module","version":"1.0.0"}

@@ -1,0 +1,21 @@
+# «مدينتك أذكى؟» — Cloudflare Worker backend (free tier)
+# Deploy:  cd worker && npx wrangler deploy   (see worker/README.md)
+
+name = "madinatak-azka-api"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+# Browser origins allowed to call the API (comma-separated).
+# The game site lives on GitHub Pages; add more origins here if it moves.
+[vars]
+ALLOWED_ORIGINS = "https://omardhaif3.github.io"
+
+# One Durable Object holds matchmaking + leaderboards (serialized,
+# persistent). SQLite-backed Durable Objects are on the Workers Free plan.
+[[durable_objects.bindings]]
+name = "GAMES"
+class_name = "GamesBackend"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["GamesBackend"]
