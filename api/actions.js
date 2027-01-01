@@ -113,7 +113,8 @@ function stateFor(m, token) {
   const opp = isP1 ? m.p2 : m.p1;
   return {
     matchId: m.id,
-    code: m.code,
+    // Invite code only for the room creator, never the opponent/guests.
+    code: isP1 ? m.code : null,
     status: m.status,
     kind: m.kind,
     mode: m.mode,
@@ -292,6 +293,8 @@ const actions = {
     let m = await loadMatch(args.matchId);
     if (!m) return emptyState();
     const me = m.p1.token === args.token ? m.p1 : m.p2 && m.p2.token === args.token ? m.p2 : null;
+    // Only the two participants may read a match (ids are sequential).
+    if (!me) return emptyState();
     if (me) {
       me.lastSeen = now();
       await saveMatch(m);

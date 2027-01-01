@@ -328,6 +328,10 @@ export const Actions = {
     async handler(ctx, args) {
       const match = await loadMatch(ctx, args.matchId);
       if (!match) return emptyState(Date.now());
+      // Only the two participants may read a match (ids are sequential).
+      if (match.p1Token !== args.token && match.p2Token !== args.token) {
+        return emptyState(Date.now());
+      }
       const now = Date.now();
       await touchPlayer(ctx, match, args.token, now);
       const fresh = (await loadMatch(ctx, args.matchId)) ?? match;
@@ -460,7 +464,8 @@ function stateFor(
   const isP1 = match.p1Token === token;
   return {
     matchId: match.id,
-    code: match.code,
+    // Invite code only for the room creator, never the opponent/guests.
+    code: isP1 ? match.code : null,
     status: match.status,
     kind: match.kind,
     mode: match.mode,
