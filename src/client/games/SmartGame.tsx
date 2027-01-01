@@ -105,6 +105,7 @@ export function CityLeaderboard({
     queryFn: () => api.cityLeaderboard({ scope, dateKey: today, limit: 20 }),
     retry: false,
     refetchInterval: 10_000,
+    refetchIntervalInBackground: true,
   });
   const rows: CityRow[] = board.data?.rows ?? [];
   const leader = rows[0];
@@ -223,6 +224,7 @@ export function SmartGame({
   const [match, setMatch] = useState<MatchState | null>(null);
   const [searchKind, setSearchKind] = useState<"public" | "challenge">("public");
   const [searchStartedAt, setSearchStartedAt] = useState(0);
+  const [searchStartServer, setSearchStartServer] = useState<number | null>(null);
   const [trainingDismissedAt, setTrainingDismissedAt] = useState(0);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const offsetRef = useRef(0);
@@ -252,6 +254,7 @@ export function SmartGame({
 
   const applyMatch = (m: MatchState) => {
     offsetRef.current = m.serverNow - Date.now();
+    setSearchStartServer((prev) => prev ?? m.serverNow);
     setMatch(m);
     if (m.status === "playing" || m.status === "done") {
       setPhase((p) => (p === "result" ? p : "live"));
@@ -272,6 +275,7 @@ export function SmartGame({
     setJoinError(null);
     setSearchKind(kind);
     setSearchStartedAt(Date.now());
+    setSearchStartServer(null);
     setTrainingDismissedAt(0);
     setPickedByQ({});
     setGainByQ({});
@@ -299,6 +303,7 @@ export function SmartGame({
     setSearchError(false);
     setSearchKind("challenge");
     setSearchStartedAt(Date.now());
+    setSearchStartServer(null);
     setPickedByQ({});
     setGainByQ({});
     submittedQRef.current = new Set();
@@ -336,11 +341,13 @@ export function SmartGame({
     queryFn: () => api.matchState({ matchId: match?.matchId ?? 0, token: tokenRef.current }),
     enabled: polling && opponentType === "real",
     refetchInterval: 900,
+    refetchIntervalInBackground: true,
     retry: false,
   });
   useEffect(() => {
     if (matchQuery.data && matchQuery.data.matchId === match?.matchId) {
       setNowTick(Date.now());
+      setSearchStartServer((prev) => prev ?? matchQuery.data.serverNow);
       offsetRef.current = matchQuery.data.serverNow - Date.now();
       setMatch(matchQuery.data);
       if (matchQuery.data.status === "playing") {
@@ -546,7 +553,14 @@ export function SmartGame({
   const won = displayMy > displayOpp;
   const drew = displayMy === displayOpp;
   const maxBar = Math.max(displayMy, displayOpp, 1);
-  const searchSecs = Math.max(0, Math.floor((nowTick - searchStartedAt) / 1000));
+  // Server clock drives the search timer (robust if the device clock stalls).
+  const searchSecs = Math.max(
+    0,
+    Math.floor((nowTick - searchStartedAt) / 1000),
+    match && searchStartServer !== null
+      ? Math.floor((match.serverNow - searchStartServer) / 1000)
+      : 0,
+  );
   const showTraining =
     searchError ||
     (searchSecs >= TRAINING_AFTER_S && nowTick - trainingDismissedAt > TRAINING_AFTER_S * 1000);
