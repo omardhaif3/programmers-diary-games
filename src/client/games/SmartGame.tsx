@@ -111,16 +111,20 @@ export function CityLeaderboard({
   t,
   cityKey,
   today,
+  limit = 20,
+  onPlay,
 }: {
   lang: Lang;
   t: Strings;
   cityKey: string;
   today: string;
+  limit?: number;
+  onPlay?: () => void;
 }) {
   const [scope, setScope] = useState<"daily" | "all">("daily");
   const board = useQuery({
-    queryKey: ["city-leaderboard", scope, today],
-    queryFn: () => api.cityLeaderboard({ scope, dateKey: today, limit: 20 }),
+    queryKey: ["city-leaderboard", scope, today, limit],
+    queryFn: () => api.cityLeaderboard({ scope, dateKey: today, limit }),
     retry: false,
     refetchInterval: 10_000,
     refetchIntervalInBackground: true,
@@ -130,7 +134,7 @@ export function CityLeaderboard({
   return (
     <section className="rounded-3xl bg-[var(--panel)] p-4">
       <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="font-display text-lg font-extrabold">{t.cityBoard}</h2>
+        <h2 className="font-display text-lg font-extrabold">🏆 {t.cityBoard}</h2>
         <div className="flex rounded-full bg-[var(--bg-deep)] p-1" role="tablist" aria-label={t.cityBoard}>
           {(["daily", "all"] as const).map((s) => (
             <button
@@ -148,6 +152,20 @@ export function CityLeaderboard({
           ))}
         </div>
       </div>
+
+      {onPlay && (
+        <>
+          <button
+            type="button"
+            onClick={onPlay}
+            aria-label={`${t.playNow} — ${t.smartTitle}`}
+            className="font-display flex min-h-16 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-l from-[#ffc93c] via-[#ff9a3c] to-[#ff5a5f] text-2xl font-black text-[#2a1e00] shadow-lg transition-transform active:scale-[0.98]"
+          >
+            <span aria-hidden>▶</span> {t.playNow}
+          </button>
+          <p className="mb-3 mt-2 text-center text-sm font-bold text-[var(--dim)]">{t.boardCtaHint}</p>
+        </>
+      )}
 
       {board.isError ? (
         <p className="py-3 text-center text-sm text-[var(--dim)]">{t.boardOffline}</p>

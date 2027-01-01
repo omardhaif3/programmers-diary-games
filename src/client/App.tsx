@@ -16,12 +16,9 @@ import { ColorGame } from "./games/ColorGame";
 import { RareGame } from "./games/RareGame";
 import { PlaceGame } from "./games/PlaceGame";
 import { DrawGame } from "./games/DrawGame";
-import { SmartGame } from "./games/SmartGame";
+import { CityLeaderboard, SmartGame } from "./games/SmartGame";
 import { AboutPage } from "./About";
 import developerPhoto from "./assets/developer.jpg";
-import { useQuery } from "@tanstack/react-query";
-import { api } from "./api";
-import { cityDisplay } from "./places";
 
 function GameIcon({ game }: { game: GameId }) {
   switch (game) {
@@ -87,13 +84,6 @@ export function App() {
     }
   });
   const [screen, setScreen] = useState<GameId | "hub" | "about">(challengeCode ? "smart" : "hub");
-  const leaderBoard = useQuery({
-    queryKey: ["city-leaderboard", "daily", todayKey()],
-    queryFn: () => api.cityLeaderboard({ scope: "daily", dateKey: todayKey(), limit: 1 }),
-    retry: false,
-    refetchInterval: 15_000,
-  });
-  const leader = leaderBoard.data?.rows[0];
   const t = strings(lang);
   const today = todayKey();
 
@@ -207,6 +197,17 @@ export function App() {
           </div>
         </header>
 
+        {/* City leaderboard first on the hub, with its play button, so the
+            race for the top city is the first thing a visitor sees. */}
+        <CityLeaderboard
+          lang={lang}
+          t={t}
+          cityKey={loadSetting("city") ?? ""}
+          today={today}
+          limit={5}
+          onPlay={() => setScreen("smart")}
+        />
+
         <div className="text-center">
           <h1 className="font-display text-4xl font-black leading-tight">
             {lang === "ar" ? (
@@ -220,11 +221,6 @@ export function App() {
             )}
           </h1>
           <p className="mt-2 text-[var(--dim)]">{t.hubSub}</p>
-          {leader && (
-            <p className="font-display mx-auto mt-3 w-fit max-w-full truncate rounded-full bg-[var(--panel)] px-4 py-1.5 text-sm font-black text-[var(--accent)]">
-              👑 {t.leadingCity} {t.boardDaily}: {cityDisplay(leader.city, lang)} · {leader.points} {t.totalPointsLabel} · ✓ {leader.correct} {t.correctAnswers}
-            </p>
-          )}
           <div className="mt-3 flex items-center justify-center gap-1.5" aria-hidden>
             {cards.map((c) => (
               <span
