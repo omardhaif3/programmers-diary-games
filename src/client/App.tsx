@@ -21,7 +21,7 @@ import { AboutPage } from "./About";
 import developerPhoto from "./assets/developer.jpg";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
-import { cityDisplay } from "./games/ColorGame";
+import { cityDisplay } from "./places";
 
 function GameIcon({ game }: { game: GameId }) {
   switch (game) {
@@ -239,7 +239,7 @@ export function App() {
           </p>
         </div>
 
-        <div className="flex flex-col gap-3 pb-4">
+        <nav aria-label={t.platform} className="flex flex-col gap-3 pb-4">
           {cards.map((card) => {
             const done = dailyScore(card.id);
             const best = progress.best[card.id];
@@ -292,7 +292,7 @@ export function App() {
               </button>
             );
           })}
-        </div>
+        </nav>
 
         <button
           type="button"

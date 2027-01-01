@@ -155,3 +155,171 @@ export function ScoreHero({
     </div>
   );
 }
+
+import {
+  cityById,
+  cityDisplay,
+  countryByCode,
+  flagEmoji,
+  searchCities,
+  searchCountries,
+} from "./places";
+import { loadSetting, saveSetting, type Lang } from "./util";
+
+/**
+ * Country-first city picker: pick a country (searchable, all countries),
+ * then its cities appear (searchable); a custom city can always be typed.
+ * Persists `country` + `city` settings and reports the chosen city key.
+ */
+export function CountryCityPicker({
+  lang,
+  t,
+  cityKey,
+  onPick,
+}: {
+  lang: Lang;
+  t: Strings;
+  cityKey: string;
+  onPick: (cityKey: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [country, setCountry] = useState<string>(
+    () => loadSetting("country") ?? cityById(cityKey)?.cc ?? "SA",
+  );
+  const [countryQuery, setCountryQuery] = useState("");
+  const [cityQuery, setCityQuery] = useState("");
+  const [customCity, setCustomCity] = useState("");
+
+  const countryInfo = countryByCode(country);
+  // Header always shows the chosen city's real country, even while the
+  // player is still browsing another country's city list.
+  const headerCountry = countryByCode(cityById(cityKey)?.cc ?? country);
+  const countries = searchCountries(countryQuery);
+  const cities = searchCities(country, cityQuery);
+
+  const pickCountry = (code: string) => {
+    setCountry(code);
+    saveSetting("country", code);
+    setCountryQuery("");
+    setCityQuery("");
+  };
+  const pickCity = (key: string) => {
+    saveSetting("country", country);
+    saveSetting("city", key);
+    onPick(key);
+    setOpen(false);
+    setCityQuery("");
+  };
+
+  const chip = (active: boolean) =>
+    `min-h-10 rounded-full px-3.5 font-bold active:scale-95 ${
+      active ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--bg-deep)] text-[var(--text)]"
+    }`;
+  const inputCls =
+    "min-h-11 w-full rounded-2xl bg-[var(--bg-deep)] px-4 text-[var(--text)] outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-[var(--accent)]";
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-bold text-[var(--dim)]">
+          🌍 {t.yourCountry} · 📍 {t.yourCity}
+        </span>
+        <span className="font-display text-xl font-black">
+          {headerCountry ? `${flagEmoji(headerCountry.code)} ` : ""}
+          {headerCountry ? (lang === "ar" ? headerCountry.ar : headerCountry.en) : ""} ·{" "}
+          {cityDisplay(cityKey, lang)}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="mt-3 min-h-11 w-full rounded-full bg-[var(--panel-2)] px-4 font-bold active:scale-[0.98]"
+      >
+        {t.changeCity}
+      </button>
+      {open && (
+        <div className="mt-4">
+          <p className="font-black">
+            1️⃣ {t.pickCountry}{" "}
+            <span className="text-sm font-bold text-[var(--dim)]">
+              ({countries.length} {t.countriesCount})
+            </span>
+          </p>
+          <input
+            aria-label={t.searchCountry}
+            value={countryQuery}
+            onChange={(e) => setCountryQuery(e.target.value)}
+            placeholder={t.searchCountry}
+            className={`${inputCls} mt-2`}
+          />
+          <div className="mt-2 flex max-h-44 flex-wrap gap-1.5 overflow-y-auto pe-1">
+            {countries.map((c) => (
+              <button
+                key={c.code}
+                type="button"
+                onClick={() => pickCountry(c.code)}
+                aria-pressed={country === c.code}
+                className={chip(country === c.code)}
+              >
+                {flagEmoji(c.code)} {lang === "ar" ? c.ar : c.en}
+              </button>
+            ))}
+            {countries.length === 0 && <p className="py-2 text-sm text-[var(--dim)]">{t.noResults}</p>}
+          </div>
+
+          <p className="mt-4 font-black">
+            2️⃣ {t.pickCity}
+            {countryInfo ? ` — ${lang === "ar" ? countryInfo.ar : countryInfo.en}` : ""}{" "}
+            <span className="text-sm font-bold text-[var(--dim)]">
+              ({cities.length} {t.citiesCount})
+            </span>
+          </p>
+          <input
+            aria-label={t.searchCity}
+            value={cityQuery}
+            onChange={(e) => setCityQuery(e.target.value)}
+            placeholder={t.searchCity}
+            className={`${inputCls} mt-2`}
+          />
+          <div className="mt-2 flex max-h-52 flex-wrap gap-1.5 overflow-y-auto pe-1">
+            {cities.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => pickCity(c.id)}
+                aria-pressed={cityKey === c.id}
+                className={chip(cityKey === c.id)}
+              >
+                {lang === "ar" ? c.ar : c.en}
+              </button>
+            ))}
+            {cities.length === 0 && <p className="py-2 text-sm text-[var(--dim)]">{t.noResults}</p>}
+          </div>
+
+          <div className="mt-3 flex gap-2">
+            <input
+              aria-label={t.customCity}
+              maxLength={60}
+              value={customCity}
+              onChange={(e) => setCustomCity(e.target.value)}
+              placeholder={t.customCity}
+              className={`${inputCls} min-w-0 flex-1`}
+            />
+            <button
+              type="button"
+              disabled={!customCity.trim()}
+              onClick={() => {
+                pickCity(customCity.trim());
+                setCustomCity("");
+              }}
+              className="min-h-11 shrink-0 rounded-full bg-[var(--teal)] px-4 font-black text-[#04211d] disabled:opacity-40"
+            >
+              {t.useCity}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

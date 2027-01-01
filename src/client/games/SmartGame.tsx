@@ -10,8 +10,8 @@ import {
   type GameId,
   type Lang,
 } from "../util";
-import { Confetti, GameHeader, ShareButtons } from "../components";
-import { CITIES, cityDisplay } from "./ColorGame";
+import { Confetti, CountryCityPicker, GameHeader, ShareButtons } from "../components";
+import { ALL_CITIES, cityDisplay } from "../places";
 import { api, type ApiResponse } from "../api";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../../server/src/actions";
@@ -597,7 +597,7 @@ export function SmartGame({
       const correct = rand() < skill;
       return { correct, points: correct ? 100 + Math.round(rand() * 50) : 0 };
     });
-    const opponents = CITIES.filter((c) => c.id !== cityKey);
+    const opponents = ALL_CITIES.filter((c) => c.id !== cityKey && !c.id.includes("-"));
     const opp = opponents[Math.floor(rand() * opponents.length)];
     setOpponentKey(opp ? opp.id : "riyadh");
     setBotQuestions(seededShuffle(QUESTIONS, seed).slice(0, 5));
@@ -816,7 +816,7 @@ export function SmartGame({
             <p className="relative mx-auto mt-2 max-w-md font-bold leading-relaxed">{t.smartHow}</p>
             <div className="relative mt-4 grid grid-cols-3 gap-2 text-sm font-black">
               {[
-                { icon: "📍", label: t.stepPick },
+                { icon: "🌍", label: t.stepCountry },
                 { icon: "🔎", label: t.stepSearch },
                 { icon: "👑", label: t.stepWin },
               ].map((step, i) => (
@@ -852,25 +852,7 @@ export function SmartGame({
           </section>
 
           <section className="rounded-[2rem] bg-[var(--panel)] p-4 shadow-lg">
-            <label htmlFor="smart-city" className="font-black text-[var(--dim)]">
-              📍 {t.pickCity}
-            </label>
-            <select
-              id="smart-city"
-              value={cityKey}
-              onChange={(e) => {
-                setCityKey(e.target.value);
-                saveSetting("city", e.target.value);
-              }}
-              className="font-display mt-2 min-h-14 w-full rounded-2xl bg-[var(--bg-deep)] px-4 py-3 text-xl font-extrabold text-[var(--text)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
-            >
-              {!CITIES.some((c) => c.id === cityKey) && <option value={cityKey}>{cityKey}</option>}
-              {CITIES.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {lang === "ar" ? c.ar : c.en}
-                </option>
-              ))}
-            </select>
+            <CountryCityPicker lang={lang} t={t} cityKey={cityKey} onPick={setCityKey} />
             <label htmlFor="smart-name" className="mt-4 block font-black text-[var(--dim)]">
               👤 {t.yourNameOptional}
             </label>

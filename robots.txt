@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://omardhaif3.github.io/programmers-diary-games/sitemap.xml

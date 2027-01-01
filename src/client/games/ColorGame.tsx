@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PAINTS, matchScore, mixPaints, paintById, recipeForSeed, rgbCss, type PaintId } from "../color";
 import { rankTitle, strings } from "../i18n";
 import { loadSetting, saveSetting, todayKey, type GameId, type Lang } from "../util";
-import { Confetti, GameHeader, ScoreHero, ShareButtons } from "../components";
+import { Confetti, CountryCityPicker, GameHeader, ScoreHero, ShareButtons } from "../components";
+import { cityDisplay } from "../places";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../../server/src/actions";
 import { api } from "../api";
@@ -12,58 +13,6 @@ const FIELDS = actionFields<typeof Actions>();
 
 const ACCENT = "#ff5a5f";
 const MAX_DABS = 10;
-
-interface City {
-  id: string;
-  ar: string;
-  en: string;
-}
-
-export const CITIES: City[] = [
-  { id: "jeddah", ar: "جدة", en: "Jeddah" },
-  { id: "riyadh", ar: "الرياض", en: "Riyadh" },
-  { id: "makkah", ar: "مكة المكرمة", en: "Makkah" },
-  { id: "madinah", ar: "المدينة المنورة", en: "Madinah" },
-  { id: "dammam", ar: "الدمام", en: "Dammam" },
-  { id: "khobar", ar: "الخبر", en: "Khobar" },
-  { id: "taif", ar: "الطائف", en: "Taif" },
-  { id: "abha", ar: "أبها", en: "Abha" },
-  { id: "tabuk", ar: "تبوك", en: "Tabuk" },
-  { id: "sanaa", ar: "صنعاء", en: "Sanaa" },
-  { id: "aden", ar: "عدن", en: "Aden" },
-  { id: "taiz", ar: "تعز", en: "Taiz" },
-  { id: "hodeidah", ar: "الحديدة", en: "Hodeidah" },
-  { id: "cairo", ar: "القاهرة", en: "Cairo" },
-  { id: "alexandria", ar: "الإسكندرية", en: "Alexandria" },
-  { id: "giza", ar: "الجيزة", en: "Giza" },
-  { id: "dubai", ar: "دبي", en: "Dubai" },
-  { id: "abudhabi", ar: "أبوظبي", en: "Abu Dhabi" },
-  { id: "sharjah", ar: "الشارقة", en: "Sharjah" },
-  { id: "doha", ar: "الدوحة", en: "Doha" },
-  { id: "kuwait", ar: "مدينة الكويت", en: "Kuwait City" },
-  { id: "manama", ar: "المنامة", en: "Manama" },
-  { id: "muscat", ar: "مسقط", en: "Muscat" },
-  { id: "amman", ar: "عمّان", en: "Amman" },
-  { id: "beirut", ar: "بيروت", en: "Beirut" },
-  { id: "baghdad", ar: "بغداد", en: "Baghdad" },
-  { id: "damascus", ar: "دمشق", en: "Damascus" },
-  { id: "jerusalem", ar: "القدس", en: "Jerusalem" },
-  { id: "khartoum", ar: "الخرطوم", en: "Khartoum" },
-  { id: "rabat", ar: "الرباط", en: "Rabat" },
-  { id: "casablanca", ar: "الدار البيضاء", en: "Casablanca" },
-  { id: "algiers", ar: "الجزائر", en: "Algiers" },
-  { id: "tunis", ar: "تونس", en: "Tunis" },
-  { id: "tripoli", ar: "طرابلس", en: "Tripoli" },
-  { id: "istanbul", ar: "إسطنبول", en: "Istanbul" },
-  { id: "london", ar: "لندن", en: "London" },
-  { id: "paris", ar: "باريس", en: "Paris" },
-  { id: "newyork", ar: "نيويورك", en: "New York" },
-];
-
-export const cityDisplay = (key: string, lang: Lang): string => {
-  const found = CITIES.find((c) => c.id === key);
-  return found ? (lang === "ar" ? found.ar : found.en) : key;
-};
 
 type Phase = "setup" | "playing" | "result";
 type Mode = "daily" | "free";
@@ -86,9 +35,6 @@ export function ColorGame({
   const [phase, setPhase] = useState<Phase>("setup");
   const [mode, setMode] = useState<Mode>("daily");
   const [cityKey, setCityKey] = useState<string>(() => loadSetting("city") ?? "jeddah");
-  const [cityQuery, setCityQuery] = useState("");
-  const [customCity, setCustomCity] = useState("");
-  const [showCities, setShowCities] = useState(false);
   const [recipe, setRecipe] = useState<PaintId[]>([]);
   const [dabs, setDabs] = useState<PaintId[]>([]);
   const [splash, setSplash] = useState(0);
@@ -156,20 +102,6 @@ export function ColorGame({
     setPhase("result");
     if (mode === "daily") onDailyDone("color", score);
     else onBest("color", score);
-  };
-
-  const filteredCities = CITIES.filter(
-    (c) =>
-      cityQuery.trim() === "" ||
-      c.ar.includes(cityQuery.trim()) ||
-      c.en.toLowerCase().includes(cityQuery.trim().toLowerCase()),
-  );
-
-  const chooseCity = (key: string) => {
-    setCityKey(key);
-    saveSetting("city", key);
-    setShowCities(false);
-    setCityQuery("");
   };
 
   const shareText =
@@ -265,67 +197,7 @@ export function ColorGame({
           <p className="text-center text-[var(--dim)]">{t.colorDesc}</p>
 
           <section className="rounded-3xl bg-[var(--panel)] p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-[var(--dim)]">{t.pickCity}</span>
-              <span className="font-display text-2xl font-black">{cityDisplay(cityKey, lang)}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowCities((v) => !v)}
-              aria-expanded={showCities}
-              className="mt-3 min-h-11 w-full rounded-full bg-[var(--panel-2)] px-4 font-bold active:scale-[0.98]"
-            >
-              {t.changeCity}
-            </button>
-            {showCities && (
-              <div className="mt-3">
-                <input
-                  aria-label={t.searchCity}
-                  value={cityQuery}
-                  onChange={(e) => setCityQuery(e.target.value)}
-                  placeholder={t.searchCity}
-                  className="min-h-11 w-full rounded-2xl bg-[var(--bg-deep)] px-4 text-[var(--text)] outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-[var(--accent)]"
-                />
-                <div className="mt-3 flex max-h-52 flex-wrap gap-1.5 overflow-y-auto">
-                  {filteredCities.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => chooseCity(c.id)}
-                      aria-pressed={cityKey === c.id}
-                      className={`min-h-10 rounded-full px-3.5 font-bold active:scale-95 ${
-                        cityKey === c.id
-                          ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                          : "bg-[var(--bg-deep)] text-[var(--text)]"
-                      }`}
-                    >
-                      {lang === "ar" ? c.ar : c.en}
-                    </button>
-                  ))}
-                </div>
-                <div className="mt-3 flex gap-2">
-                  <input
-                    aria-label={t.customCity}
-                    {...FIELDS.submitScore.city}
-                    value={customCity}
-                    onChange={(e) => setCustomCity(e.target.value)}
-                    placeholder={t.customCity}
-                    className="min-h-11 min-w-0 flex-1 rounded-2xl bg-[var(--bg-deep)] px-4 text-[var(--text)] outline-none placeholder:text-[var(--dim)] focus:ring-2 focus:ring-[var(--accent)]"
-                  />
-                  <button
-                    type="button"
-                    disabled={!customCity.trim()}
-                    onClick={() => {
-                      chooseCity(customCity.trim());
-                      setCustomCity("");
-                    }}
-                    className="min-h-11 shrink-0 rounded-full bg-[var(--teal)] px-4 font-black text-[#04211d] disabled:opacity-40"
-                  >
-                    {t.useCity}
-                  </button>
-                </div>
-              </div>
-            )}
+            <CountryCityPicker lang={lang} t={t} cityKey={cityKey} onPick={setCityKey} />
           </section>
 
           {dailyDoneScore !== null ? (
