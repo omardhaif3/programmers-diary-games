@@ -207,11 +207,11 @@ export function App() {
           <h1 className="font-display text-4xl font-black leading-tight">
             {lang === "ar" ? (
               <>
-                ألعاب <span className="text-[var(--accent)]">يوميات مبرمج</span>
+                مدينتك <span className="text-[var(--accent)]">أذكى؟</span>
               </>
             ) : (
               <>
-                Programmer's Diary <span className="text-[var(--accent)]">Games</span>
+                Is Your City <span className="text-[var(--accent)]">Smarter?</span>
               </>
             )}
           </h1>
@@ -352,7 +352,7 @@ export function App() {
         </button>
 
         <footer className="pb-4 text-center text-sm font-bold text-[var(--dim)]">
-          {t.brand} · {t.newDayTomorrow}
+          {t.platform} · {t.brand} · {t.newDayTomorrow}
         </footer>
       </main>
     </div>

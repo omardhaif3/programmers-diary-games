@@ -2,8 +2,9 @@ import type { Lang } from "./util";
 
 const ar = {
   brand: "يوميات مبرمج",
-  hubTitle: "ألعاب يوميات مبرمج",
-  hubSub: "خمس ألعاب يومية سريعة — العب، اجمع النقاط، وتحدَّ أصدقاءك",
+  platform: "مدينتك أذكى؟",
+  hubTitle: "مدينتك أذكى؟",
+  hubSub: "خمس ألعاب يومية سريعة — أثبت أن مدينتك هي الأذكى وتحدَّ أصدقاءك",
   streak: "يوم متتالٍ",
   streakLabel: "سلسلة اللعب",
   best: "الأفضل",
@@ -173,7 +174,7 @@ const ar = {
   aboutRoleSub: "Project Manager · Next Future · جدة، السعودية",
   aboutBio:
     "مهندس برمجيات ومدير مشاريع ERP بخبرة ست سنوات في بناء الأنظمة وتحليلها والتدريب عليها. يدير حالياً مشروع ERP متكاملاً ويقود فريق تطويره، بخلفية عملية في C# وASP.NET وSQL Server وAngular عبر أنظمة ERP ونقاط البيع، ويوظّف الذكاء الاصطناعي داخل برمجيات الأعمال.",
-  aboutBrandNote: "صاحب «يوميات مبرمج» — محتوى برمجي وتقني على فيسبوك وإنستغرام، وهذه المنصة من صنعه.",
+  aboutBrandNote: "صاحب «يوميات مبرمج» — محتوى برمجي وتقني على فيسبوك وإنستغرام، وصانع منصة «مدينتك أذكى؟».",
   aboutProfileBtn: "زيارة الملف الشخصي الكامل",
   aboutProfileHint: "dhaifallah-five.vercel.app",
   aboutExperience: "الخبرة",
@@ -197,14 +198,15 @@ const ar = {
   aboutGithub: "GitHub",
   aboutLinkedin: "LinkedIn",
   aboutEmail: "البريد الإلكتروني",
-  aboutMadeWith: "صُنعت هذه الألعاب بحب للاعبين في كل مدينة",
+  aboutMadeWith: "صُنعت «مدينتك أذكى؟» بحب للاعبين في كل مدينة",
   aboutPlay: "ارجع والعب",
 };
 
 const en: typeof ar = {
   brand: "Programmer's Diary",
-  hubTitle: "Programmer's Diary Games",
-  hubSub: "Five quick daily games — play, score, and challenge your friends",
+  platform: "Is Your City Smarter?",
+  hubTitle: "Is Your City Smarter?",
+  hubSub: "Five quick daily games — prove your city is the smartest and challenge your friends",
   streak: "day streak",
   streakLabel: "Play streak",
   best: "Best",
@@ -368,7 +370,7 @@ const en: typeof ar = {
   aboutBio:
     "Software engineer and ERP project manager with six years of experience building, analyzing and teaching software. Currently managing a company ERP project end to end and leading its development team, with a hands-on background in C#, ASP.NET, SQL Server and Angular across ERP and POS systems, putting AI to work inside business software.",
   aboutBrandNote:
-    "Creator of «Programmer's Diary» (يوميات مبرمج) — programming and tech content on Facebook and Instagram. He built this platform.",
+    "Creator of «Programmer's Diary» (يوميات مبرمج) — programming and tech content on Facebook and Instagram, and maker of the «Is Your City Smarter?» platform.",
   aboutProfileBtn: "Visit the full profile",
   aboutProfileHint: "dhaifallah-five.vercel.app",
   aboutExperience: "Experience",
@@ -392,7 +394,7 @@ const en: typeof ar = {
   aboutGithub: "GitHub",
   aboutLinkedin: "LinkedIn",
   aboutEmail: "Email",
-  aboutMadeWith: "These games were made with love for players in every city",
+  aboutMadeWith: "«Is Your City Smarter?» was made with love for players in every city",
   aboutPlay: "Back to the games",
 };
 

@@ -572,13 +572,13 @@ export function SmartGame({
 
   const shareText =
     lang === "ar"
-      ? `🏆 أذكى مدينة\n${cityDisplay(cityKey, lang)} ${displayMy} — ${displayOpp} ${cityDisplay(oppCity, lang)}\n${won ? "فزت ورفعت نقاط مدينتي!" : "مباراة قوية!"} تقدر تدافع عن مدينتك؟ من ألعاب يوميات مبرمج`
-      : `🏆 Smartest City\n${cityDisplay(cityKey, lang)} ${displayMy} — ${displayOpp} ${cityDisplay(oppCity, lang)}\n${won ? "I won and lifted my city!" : "A tough battle!"} Can you defend your city? From Programmer's Diary Games`;
+      ? `🏆 أذكى مدينة\n${cityDisplay(cityKey, lang)} ${displayMy} — ${displayOpp} ${cityDisplay(oppCity, lang)}\n${won ? "فزت ورفعت نقاط مدينتي!" : "مباراة قوية!"} تقدر تدافع عن مدينتك؟ من «مدينتك أذكى؟» — يوميات مبرمج`
+      : `🏆 Smartest City\n${cityDisplay(cityKey, lang)} ${displayMy} — ${displayOpp} ${cityDisplay(oppCity, lang)}\n${won ? "I won and lifted my city!" : "A tough battle!"} Can you defend your city? From «Is Your City Smarter?» by Programmer's Diary`;
 
   const challengeShareText =
     lang === "ar"
-      ? `⚔️ أتحداك في «أذكى مدينة»!\nافتح اللعبة وادخل رمز التحدي: ${match?.code ?? ""}\nأنا ألعب باسم ${cityDisplay(cityKey, lang)} — من أذكى؟ من ألعاب يوميات مبرمج`
-      : `⚔️ I challenge you in Smartest City!\nOpen the game and enter challenge code: ${match?.code ?? ""}\nI'm playing for ${cityDisplay(cityKey, lang)} — who's smarter? From Programmer's Diary Games`;
+      ? `⚔️ أتحداك في «أذكى مدينة»!\nافتح اللعبة وادخل رمز التحدي: ${match?.code ?? ""}\nأنا ألعب باسم ${cityDisplay(cityKey, lang)} — من أذكى؟ من «مدينتك أذكى؟» — يوميات مبرمج`
+      : `⚔️ I challenge you in Smartest City!\nOpen the game and enter challenge code: ${match?.code ?? ""}\nI'm playing for ${cityDisplay(cityKey, lang)} — who's smarter? From «Is Your City Smarter?» by Programmer's Diary`;
 
   const raceBars = (
     <section className="rounded-3xl bg-[var(--panel)] p-4" aria-label={`${t.yourCity} ${displayMy} ${t.vs} ${displayOpp}`}>

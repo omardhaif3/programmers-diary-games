@@ -219,8 +219,8 @@ export function DrawGame({
   const shapeName = shape === "circle" ? t.drawCircle : t.drawHeart;
   const shareText =
     lang === "ar"
-      ? `✏️ ارسمها بضربة واحدة\nرسمت ${shape === "circle" ? "دائرة" : "قلباً"} بكمال ${score ?? 0}٪ 🏆 ${rankTitle(t, score ?? 0)}\nتقدر ترسم أفضل مني؟ من ألعاب يوميات مبرمج`
-      : `✏️ Draw It in One Stroke\nI drew a ${shape} with ${score ?? 0}% perfection 🏆 ${rankTitle(t, score ?? 0)}\nCan you draw better? From Programmer's Diary Games`;
+      ? `✏️ ارسمها بضربة واحدة\nرسمت ${shape === "circle" ? "دائرة" : "قلباً"} بكمال ${score ?? 0}٪ 🏆 ${rankTitle(t, score ?? 0)}\nتقدر ترسم أفضل مني؟ من «مدينتك أذكى؟» — يوميات مبرمج`
+      : `✏️ Draw It in One Stroke\nI drew a ${shape} with ${score ?? 0}% perfection 🏆 ${rankTitle(t, score ?? 0)}\nCan you draw better? From «Is Your City Smarter?» by Programmer's Diary`;
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col gap-4 px-4 pb-safe">

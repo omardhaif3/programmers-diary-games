@@ -416,8 +416,8 @@ export function PlaceGame({
   const last = results[results.length - 1];
   const shareText =
     lang === "ar"
-      ? `🗺️ خمّن المكان والسنة\nمجموع نقاطي ${mode === "daily" ? "اليوم" : ""}: ${total} من ٥٠٠ 🏆 ${rankTitle(t, pct)}\nتقدر تخمّن أفضل مني؟ من ألعاب يوميات مبرمج`
-      : `🗺️ Guess the Place & Year\nMy total: ${total} / 500 🏆 ${rankTitle(t, pct)}\nCan you guess better? From Programmer's Diary Games`;
+      ? `🗺️ خمّن المكان والسنة\nمجموع نقاطي ${mode === "daily" ? "اليوم" : ""}: ${total} من ٥٠٠ 🏆 ${rankTitle(t, pct)}\nتقدر تخمّن أفضل مني؟ من «مدينتك أذكى؟» — يوميات مبرمج`
+      : `🗺️ Guess the Place & Year\nMy total: ${total} / 500 🏆 ${rankTitle(t, pct)}\nCan you guess better? From «Is Your City Smarter?» by Programmer's Diary`;
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col gap-4 px-4 pb-safe">

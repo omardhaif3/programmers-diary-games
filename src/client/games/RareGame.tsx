@@ -144,8 +144,8 @@ export function RareGame({
 
   const shareText =
     lang === "ar"
-      ? `🧠 الإجابة النادرة\nمجموع نقاطي ${mode === "daily" ? "اليوم" : ""}: ${total} من ٧٠٠ 🏆 ${rankTitle(t, pct)}\nتقدر تجيب إجابات أندر مني؟ من ألعاب يوميات مبرمج`
-      : `🧠 The Rare Answer\nMy total: ${total} / 700 🏆 ${rankTitle(t, pct)}\nCan you find rarer answers? From Programmer's Diary Games`;
+      ? `🧠 الإجابة النادرة\nمجموع نقاطي ${mode === "daily" ? "اليوم" : ""}: ${total} من ٧٠٠ 🏆 ${rankTitle(t, pct)}\nتقدر تجيب إجابات أندر مني؟ من «مدينتك أذكى؟» — يوميات مبرمج`
+      : `🧠 The Rare Answer\nMy total: ${total} / 700 🏆 ${rankTitle(t, pct)}\nCan you find rarer answers? From «Is Your City Smarter?» by Programmer's Diary`;
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col gap-4 px-4 pb-safe">

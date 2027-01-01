@@ -175,8 +175,8 @@ export function ColorGame({
   const shareText =
     result &&
     (lang === "ar"
-      ? `🎨 طابق لون مدينتك — ${cityDisplay(cityKey, lang)}\nنتيجتي ${mode === "daily" ? "اليوم" : ""}: ${result.score}٪ 🏆 ${rankTitle(t, result.score)}\nتقدر تطابق لون اليوم؟ من ألعاب يوميات مبرمج`
-      : `🎨 Match Your City's Color — ${cityDisplay(cityKey, lang)}\nMy score: ${result.score}% 🏆 ${rankTitle(t, result.score)}\nCan you match today's color? From Programmer's Diary Games`);
+      ? `🎨 طابق لون مدينتك — ${cityDisplay(cityKey, lang)}\nنتيجتي ${mode === "daily" ? "اليوم" : ""}: ${result.score}٪ 🏆 ${rankTitle(t, result.score)}\nتقدر تطابق لون اليوم؟ من «مدينتك أذكى؟» — يوميات مبرمج`
+      : `🎨 Match Your City's Color — ${cityDisplay(cityKey, lang)}\nMy score: ${result.score}% 🏆 ${rankTitle(t, result.score)}\nCan you match today's color? From «Is Your City Smarter?» by Programmer's Diary`);
 
   const recipeChips = (list: PaintId[]) => {
     const counts = new Map<PaintId, number>();
