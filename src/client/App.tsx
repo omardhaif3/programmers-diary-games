@@ -17,6 +17,8 @@ import { RareGame } from "./games/RareGame";
 import { PlaceGame } from "./games/PlaceGame";
 import { DrawGame } from "./games/DrawGame";
 import { SmartGame } from "./games/SmartGame";
+import { AboutPage } from "./About";
+import developerPhoto from "./assets/developer.jpg";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { cityDisplay } from "./games/ColorGame";
@@ -84,7 +86,7 @@ export function App() {
       return undefined;
     }
   });
-  const [screen, setScreen] = useState<GameId | "hub">(challengeCode ? "smart" : "hub");
+  const [screen, setScreen] = useState<GameId | "hub" | "about">(challengeCode ? "smart" : "hub");
   const leaderBoard = useQuery({
     queryKey: ["city-leaderboard", "daily", todayKey()],
     queryFn: () => api.cityLeaderboard({ scope: "daily", dateKey: todayKey(), limit: 1 }),
@@ -116,6 +118,14 @@ export function App() {
     const done = progress.dailyDone[game];
     return done && done.date === today ? done.score : null;
   };
+
+  if (screen === "about") {
+    return (
+      <div dir={lang === "ar" ? "rtl" : "ltr"} className="min-h-dvh bg-[var(--bg)] text-[var(--text)]">
+        <AboutPage lang={lang} onBack={back} />
+      </div>
+    );
+  }
 
   if (screen !== "hub") {
     const common = {
@@ -155,11 +165,25 @@ export function App() {
     <div dir={lang === "ar" ? "rtl" : "ltr"} className="min-h-dvh bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       <main className="mx-auto flex w-full max-w-xl flex-col gap-5 px-4 pb-safe">
-        <header className="flex items-center justify-between gap-3 pt-4">
-          <span className="font-display rounded-full bg-[var(--panel)] px-4 py-2 font-black text-[var(--accent)]">
+        <header className="flex flex-wrap items-center justify-between gap-2 pt-4">
+          <button
+            type="button"
+            onClick={() => setScreen("about")}
+            aria-label={t.aboutTitle}
+            className="font-display min-h-11 rounded-full bg-[var(--panel)] px-4 font-black text-[var(--accent)] active:scale-95"
+          >
             {t.brand}
-          </span>
+          </button>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setScreen("about")}
+              aria-label={t.aboutTitle}
+              className="font-display flex min-h-11 items-center gap-1.5 rounded-full bg-[var(--panel)] px-3.5 font-black active:scale-95"
+            >
+              <img src={developerPhoto} alt="" className="h-6 w-6 rounded-full object-cover object-[50%_20%]" />
+              {t.aboutTitle}
+            </button>
             {progress.streak > 0 && (
               <span
                 className="font-display rounded-full bg-[var(--panel)] px-4 py-2 font-black"
@@ -303,6 +327,29 @@ export function App() {
             );
           })}
         </div>
+
+        <button
+          type="button"
+          onClick={() => setScreen("about")}
+          aria-label={`${t.aboutTitle} — ${t.aboutName}`}
+          className="flex items-center gap-4 rounded-[2rem] bg-[var(--panel)] p-4 text-start shadow-lg transition-transform active:scale-[0.98]"
+          style={{ boxShadow: "inset 0 0 0 2px #ffc93c33, 0 14px 30px rgba(0,0,0,0.3)" }}
+        >
+          <img
+            src={developerPhoto}
+            alt={t.aboutName}
+            className="h-16 w-16 shrink-0 rounded-full object-cover object-[50%_20%]"
+            style={{ boxShadow: "0 0 0 3px var(--accent)" }}
+          />
+          <span className="min-w-0 flex-1">
+            <span className="text-xs font-black text-[var(--accent)]">{t.aboutTitle}</span>
+            <span className="font-display block truncate text-xl font-black leading-tight">{t.aboutName}</span>
+            <span className="block truncate text-sm font-bold text-[var(--dim)]">{t.aboutRole}</span>
+          </span>
+          <span aria-hidden className="shrink-0 text-2xl text-[var(--dim)] rtl:-scale-x-100">
+            ›
+          </span>
+        </button>
 
         <footer className="pb-4 text-center text-sm font-bold text-[var(--dim)]">
           {t.brand} · {t.newDayTomorrow}
