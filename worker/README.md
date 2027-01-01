@@ -62,6 +62,13 @@ window.__GAMES_API_BASE__ = "https://madinatak-azka-api.<اسم-حسابك>.work
 `localStorage.setItem("games-api-base","https://...workers.dev")` ثم حدّث
 الصفحة (واحذفه بـ`localStorage.removeItem("games-api-base")`).
 
+## أسئلة الذكاء الاصطناعي (اختياري)
+
+أسئلة «أذكى مدينة» تتولد جديدة كل مباراة إذا أضفت سراً واحداً:
+`npx wrangler secret put GEMINI_API_KEY` (مفتاح مجاني من
+https://aistudio.google.com/apikey) أو `OPENAI_API_KEY`. بدون مفتاح
+يعمل بنك احتياطي كبير (٢٠٠ سؤال) يدور بلا تكرار على اللاعب.
+
 ## ملاحظات
 
 - بروتوكول الـAPI نفسه المستخدم في كل النسخ:

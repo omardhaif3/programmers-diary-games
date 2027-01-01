@@ -11,6 +11,14 @@ import {
   type Lang,
 } from "../util";
 import { Confetti, CountryCityPicker, GameHeader, ShareButtons } from "../components";
+import {
+  CATEGORY_LABELS,
+  DIFFICULTY_LABELS,
+  pickBankQuestions,
+  recordSeenIds,
+  seenBankIds,
+  type Question,
+} from "../questions";
 import { ALL_CITIES, cityDisplay } from "../places";
 import { api, type ApiResponse } from "../api";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -25,54 +33,7 @@ const ROUND_MS = 13_500;
 const TOTAL_MS = ROUND_MS * 5;
 const TRAINING_AFTER_S = 15;
 
-interface Question {
-  ar: string;
-  en: string;
-  optionsAr: string[];
-  optionsEn: string[];
-  correct: number;
-}
-
-const q = (
-  ar: string,
-  en: string,
-  optionsAr: string[],
-  optionsEn: string[],
-  correct: number,
-): Question => ({ ar, en, optionsAr, optionsEn, correct });
-
-const QUESTIONS: Question[] = [
-  q("ما عاصمة اليابان؟", "What is the capital of Japan?", ["طوكيو", "كيوتو", "أوساكا", "ناغويا"], ["Tokyo", "Kyoto", "Osaka", "Nagoya"], 0),
-  q("ما الرمز الكيميائي للماء؟", "What is the chemical formula of water?", ["CO2", "H2O", "O2", "NaCl"], ["CO2", "H2O", "O2", "NaCl"], 1),
-  q("ما أكبر كوكب في المجموعة الشمسية؟", "What is the largest planet in the solar system?", ["زحل", "المريخ", "المشتري", "نبتون"], ["Saturn", "Mars", "Jupiter", "Neptune"], 2),
-  q("كم عدد قارات العالم؟", "How many continents are there?", ["٥", "٦", "٧", "٨"], ["5", "6", "7", "8"], 2),
-  q("ما الكوكب الملقب بالكوكب الأحمر؟", "Which planet is called the Red Planet?", ["الزهرة", "المريخ", "عطارد", "زحل"], ["Venus", "Mars", "Mercury", "Saturn"], 1),
-  q("ما أسرع حيوان بري؟", "What is the fastest land animal?", ["الأسد", "الحصان", "الفهد", "الغزال"], ["Lion", "Horse", "Cheetah", "Gazelle"], 2),
-  q("ما عملة بريطانيا؟", "What is the currency of the UK?", ["اليورو", "الدولار", "الجنيه الإسترليني", "الفرنك"], ["Euro", "Dollar", "Pound sterling", "Franc"], 2),
-  q("ما الجذر التربيعي للعدد ١٤٤؟", "What is the square root of 144?", ["١١", "١٢", "١٤", "١٦"], ["11", "12", "14", "16"], 1),
-  q("ما أكبر محيط في العالم؟", "What is the largest ocean on Earth?", ["الأطلسي", "الهندي", "المتجمد الشمالي", "الهادئ"], ["Atlantic", "Indian", "Arctic", "Pacific"], 3),
-  q("ما الرمز الكيميائي للذهب؟", "What is the chemical symbol for gold?", ["Ag", "Au", "Fe", "Pb"], ["Ag", "Au", "Fe", "Pb"], 1),
-  q("كم عدد أضلاع الشكل السداسي؟", "How many sides does a hexagon have?", ["٥", "٦", "٧", "٨"], ["5", "6", "7", "8"], 1),
-  q("ما عاصمة أستراليا؟", "What is the capital of Australia?", ["سيدني", "ملبورن", "كانبرا", "بيرث"], ["Sydney", "Melbourne", "Canberra", "Perth"], 2),
-  q("من أول إنسان مشى على القمر؟", "Who was the first person to walk on the Moon?", ["يوري غاغارين", "نيل أرمسترونغ", "باز ألدرين", "مايكل كولينز"], ["Yuri Gagarin", "Neil Armstrong", "Buzz Aldrin", "Michael Collins"], 1),
-  q("ما الغاز الذي تمتصه النباتات من الهواء؟", "Which gas do plants absorb from the air?", ["الأكسجين", "النيتروجين", "ثاني أكسيد الكربون", "الهيدروجين"], ["Oxygen", "Nitrogen", "Carbon dioxide", "Hydrogen"], 2),
-  q("كم يساوي ١٥٪ من ٢٠٠؟", "What is 15% of 200?", ["٢٠", "٢٥", "٣٠", "٣٥"], ["20", "25", "30", "35"], 2),
-  q("ما أكبر حيوان ثديي في العالم؟", "What is the largest mammal in the world?", ["الفيل", "الحوت الأزرق", "الزرافة", "فرس النهر"], ["Elephant", "Blue whale", "Giraffe", "Hippo"], 1),
-  q("ما اللغة الرسمية في البرازيل؟", "What is the official language of Brazil?", ["الإسبانية", "البرتغالية", "الفرنسية", "الإنجليزية"], ["Spanish", "Portuguese", "French", "English"], 1),
-  q("عند أي درجة يغلي الماء؟", "At what temperature does water boil?", ["٩٠°", "١٠٠°", "١١٠°", "١٢٠°"], ["90°C", "100°C", "110°C", "120°C"], 1),
-  q("كم دقيقة في ساعتين ونصف؟", "How many minutes are in 2.5 hours?", ["١٢٠", "١٤٠", "١٥٠", "١٦٠"], ["120", "140", "150", "160"], 2),
-  q("ما عاصمة كندا؟", "What is the capital of Canada?", ["تورونتو", "فانكوفر", "أوتاوا", "مونتريال"], ["Toronto", "Vancouver", "Ottawa", "Montreal"], 2),
-  q("ما العضو الذي يضخ الدم في الجسم؟", "Which organ pumps blood around the body?", ["الكبد", "القلب", "الرئة", "الكلى"], ["Liver", "Heart", "Lung", "Kidney"], 1),
-  q("ما أصغر عدد أولي؟", "What is the smallest prime number?", ["١", "٢", "٣", "٥"], ["1", "2", "3", "5"], 1),
-  q("ما أكبر صحراء حارة في العالم؟", "What is the largest hot desert in the world?", ["الربع الخالي", "الصحراء الكبرى", "غوبي", "كالاهاري"], ["Empty Quarter", "Sahara", "Gobi", "Kalahari"], 1),
-  q("بماذا نقيس درجة الحرارة؟", "What do we measure temperature with?", ["البارومتر", "الترمومتر", "المسطرة", "الميزان"], ["Barometer", "Thermometer", "Ruler", "Scale"], 1),
-  q("ما عملة اليابان؟", "What is the currency of Japan?", ["الوون", "اليوان", "الين", "الروبية"], ["Won", "Yuan", "Yen", "Rupee"], 2),
-  q("كم لاعباً في فريق كرة القدم داخل الملعب؟", "How many players does a football team field?", ["٩", "١٠", "١١", "١٢"], ["9", "10", "11", "12"], 2),
-  q("ماذا ينتج عن خلط الأزرق والأصفر؟", "What color do blue and yellow make?", ["بنفسجي", "أخضر", "برتقالي", "بني"], ["Purple", "Green", "Orange", "Brown"], 1),
-  q("ما أقرب نجم إلى الأرض؟", "What is the closest star to Earth?", ["الشمس", "القمر", "نجم الشمال", "سيريوس"], ["The Sun", "The Moon", "North Star", "Sirius"], 0),
-];
-
-type Phase = "setup" | "searching" | "live" | "botPlaying" | "botReveal" | "result";
+type Phase = "setup" | "searching" | "preparing" | "live" | "botPlaying" | "botReveal" | "result";
 type Mode = "daily" | "free";
 type MatchState = ApiResponse<typeof api, "matchState">;
 type CityRow = ApiResponse<typeof api, "cityLeaderboard">["rows"][number];
@@ -276,6 +237,12 @@ export function SmartGame({
   const searchInFlightRef = useRef(false);
   const matchRef = useRef<MatchState | null>(null);
   matchRef.current = match;
+  // Question generation: one in-flight request per match; the set locks
+  // when the round clock starts so it can never swap mid-match.
+  const genRequestedRef = useRef<Set<number>>(new Set());
+  const lockedRef = useRef<{ matchId: number; questions: Question[]; source: "ai" | "bank" } | null>(null);
+  const dailySetRef = useRef<{ questions: Question[]; source: "ai" | "bank" } | null>(null);
+  const dailyWarmedRef = useRef(false);
 
   // Training-opponent (bot) state
   const [opponentKey, setOpponentKey] = useState<string>("riyadh");
@@ -292,6 +259,7 @@ export function SmartGame({
     timedOut: false,
   });
   const [submitted, setSubmitted] = useState(false);
+  const [botSource, setBotSource] = useState<"ai" | "bank">("bank");
   const [opponentType, setOpponentType] = useState<"real" | "training">("real");
   const botPlanRef = useRef<{ correct: boolean; points: number }[]>([]);
   const timerRef = useRef<number | null>(null);
@@ -313,6 +281,7 @@ export function SmartGame({
     name: name.trim() ? name.trim() : undefined,
     mode: modeOverride ?? mode,
     dateKey: today,
+    seenIds: seenBankIds(),
   });
 
   const requestSearch = async (kind: "public" | "challenge", modeOverride?: Mode) =>
@@ -333,6 +302,7 @@ export function SmartGame({
     setGainByQ({});
     submittedQRef.current = new Set();
     recordedRef.current = false;
+    lockedRef.current = null;
     setSubmitted(false);
     setOpponentType("real");
     setMatch(null);
@@ -404,6 +374,7 @@ export function SmartGame({
     setGainByQ({});
     submittedQRef.current = new Set();
     recordedRef.current = false;
+    lockedRef.current = null;
     setOpponentType("real");
     try {
       const m = await api.joinChallenge({ ...joinArgs(), code });
@@ -470,6 +441,56 @@ export function SmartGame({
     refetchInterval: 5_000,
   });
 
+  // Warm today's shared daily set while the player is on setup, so the
+  // first daily match of the day does not wait for generation. Cached
+  // server-side after the first generation of the day.
+  useEffect(() => {
+    if (phase !== "setup" || dailyWarmedRef.current) return;
+    dailyWarmedRef.current = true;
+    void api
+      .generateQuestionSet({ token: tokenRef.current, mode: "daily", dateKey: today })
+      .then((res) => {
+        if (res.questions.length === 5) {
+          dailySetRef.current = { questions: res.questions, source: res.source };
+        }
+      })
+      .catch(() => {
+        dailyWarmedRef.current = false;
+      });
+  }, [phase, today]);
+
+  /**
+   * Ask the server to generate this match's fresh question set as soon as
+   * the room exists (while searching / during the VS countdown). The set
+   * is stored on the match, so both players answer the same questions;
+   * whichever client asks first triggers it, the other gets the same set.
+   */
+  useEffect(() => {
+    const m = match;
+    if (!m?.matchId || opponentType !== "real") return;
+    if (m.status !== "waiting" && m.status !== "playing") return;
+    if (m.questions.length === 5) return;
+    if (genRequestedRef.current.has(m.matchId)) return;
+    genRequestedRef.current.add(m.matchId);
+    const matchId = m.matchId;
+    void api
+      .generateQuestionSet({
+        token: tokenRef.current,
+        mode: m.mode ?? mode,
+        dateKey: today,
+        seenIds: seenBankIds(),
+        matchId,
+      })
+      .then((res) => {
+        if (res.state && matchRef.current?.matchId === matchId) applyMatch(res.state);
+      })
+      .catch(() => {
+        // Allow a retry on the next poll tick (server may be waking up).
+        window.setTimeout(() => genRequestedRef.current.delete(matchId), 4_000);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [match, opponentType]);
+
   // Poll live match state.
   const polling = (phase === "searching" || phase === "live" || phase === "result") && !!match?.matchId;
   const matchQuery = useQuery({
@@ -518,10 +539,34 @@ export function SmartGame({
   const inRound = elapsed >= 0 ? elapsed % ROUND_MS : 0;
   const answering = elapsed >= 0 && elapsed < TOTAL_MS && inRound < ANSWER_MS;
   const liveTimeLeft = Math.max(0, (ANSWER_MS - inRound) / 1000);
-  const questions = useMemo(
-    () => (match?.seed ? seededShuffle(QUESTIONS, match.seed).slice(0, 5) : []),
-    [match?.seed],
-  );
+  // Server-attached set (AI or bank) is authoritative and identical for
+  // both players. Only if generation never attached by the time the round
+  // clock starts do both clients fall back to the same seed-derived bank
+  // pick. The set locks at clock start and is recorded as seen.
+  const serverQuestions = match?.questions.length === 5 ? match.questions : null;
+  const questions: Question[] = (() => {
+    if (match?.matchId && lockedRef.current?.matchId === match.matchId) {
+      return lockedRef.current.questions;
+    }
+    if (serverQuestions) return serverQuestions;
+    if (elapsed >= 0 && match?.seed) return pickBankQuestions(match.seed, []);
+    return [];
+  })();
+  const questionsSource: "ai" | "bank" =
+    match?.matchId && lockedRef.current?.matchId === match.matchId
+      ? lockedRef.current.source
+      : (match?.questionsSource ?? "bank");
+  useEffect(() => {
+    if (!match?.matchId || elapsed < 0 || questions.length !== 5) return;
+    if (lockedRef.current?.matchId === match.matchId) return;
+    lockedRef.current = {
+      matchId: match.matchId,
+      questions,
+      source: serverQuestions ? (match.questionsSource ?? "bank") : "bank",
+    };
+    recordSeenIds(questions.map((q) => q.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [match?.matchId, elapsed >= 0, questions.length]);
 
   const submitBattle = useMutation({
     mutationFn: (args: { points: number; won: boolean; correct: number }) =>
@@ -600,7 +645,7 @@ export function SmartGame({
   };
 
   // ---- Training opponent (fallback only) ----
-  const startTraining = () => {
+  const startTraining = async () => {
     searchSeqRef.current += 1;
     if (match?.matchId && match.status === "waiting") {
       void api.cancelMatch({ matchId: match.matchId, token: tokenRef.current }).catch(() => {});
@@ -608,6 +653,7 @@ export function SmartGame({
     setMatch(null);
     setOpponentType("training");
     recordedRef.current = false;
+    lockedRef.current = null;
     const seed = mode === "daily" ? `smart:${today}` : `smart-free:${Date.now()}`;
     const rand = rng(seed + ":bot");
     const skill = 0.5 + rand() * 0.35;
@@ -618,7 +664,6 @@ export function SmartGame({
     const opponents = ALL_CITIES.filter((c) => c.id !== cityKey && !c.id.includes("-"));
     const opp = opponents[Math.floor(rand() * opponents.length)];
     setOpponentKey(opp ? opp.id : "riyadh");
-    setBotQuestions(seededShuffle(QUESTIONS, seed).slice(0, 5));
     setBotIndex(0);
     setBotPicked(null);
     setMyScore(0);
@@ -626,6 +671,46 @@ export function SmartGame({
     setMyCorrect(0);
     setSubmitted(false);
     setTimeLeft(TIME_PER_Q);
+    // Fresh AI set from the server when reachable (daily = today's shared
+    // set); otherwise the rotating bank avoiding seen questions.
+    setPhase("preparing");
+    let qs: Question[] | null = null;
+    let source: "ai" | "bank" = "bank";
+    if (mode === "daily" && dailySetRef.current) {
+      qs = dailySetRef.current.questions;
+      source = dailySetRef.current.source;
+    } else {
+      try {
+        const res = await Promise.race([
+          api.generateQuestionSet({
+            token: tokenRef.current,
+            mode,
+            dateKey: today,
+            seenIds: seenBankIds(),
+          }),
+          new Promise<never>((_, reject) =>
+            window.setTimeout(() => reject(new Error("timeout")), 8_000),
+          ),
+        ]);
+        if (res.questions.length === 5) {
+          qs = res.questions;
+          source = res.source;
+          if (mode === "daily") dailySetRef.current = { questions: qs, source };
+        }
+      } catch {
+        /* offline/slow: bank fallback below */
+      }
+    }
+    if (!qs) {
+      qs =
+        mode === "daily"
+          ? pickBankQuestions(`daily:${today}`, [])
+          : pickBankQuestions(seed, seenBankIds());
+      source = "bank";
+    }
+    recordSeenIds(qs.map((q) => q.id));
+    setBotQuestions(qs);
+    setBotSource(source);
     setPhase("botPlaying");
   };
 
@@ -809,6 +894,28 @@ export function SmartGame({
     </div>
   );
 
+  const questionChips = (question: Question, source: "ai" | "bank") => (
+    <div className="flex flex-wrap items-center justify-center gap-1.5 text-sm font-black">
+      <span className="rounded-full bg-[var(--panel)] px-3 py-1">
+        {CATEGORY_LABELS[question.category].icon}{" "}
+        {lang === "ar" ? CATEGORY_LABELS[question.category].ar : CATEGORY_LABELS[question.category].en}
+      </span>
+      <span className="rounded-full bg-[var(--panel)] px-3 py-1 text-[var(--dim)]">
+        {lang === "ar" ? DIFFICULTY_LABELS[question.difficulty].ar : DIFFICULTY_LABELS[question.difficulty].en}
+      </span>
+      <span
+        className="rounded-full px-3 py-1"
+        style={
+          source === "ai"
+            ? { background: "linear-gradient(135deg,#7c5cff,#00b8a9)", color: "#ffffff" }
+            : { background: "var(--panel)", color: "var(--dim)" }
+        }
+      >
+        {source === "ai" ? `✨ ${t.aiQuestions}` : `🔀 ${t.freshQuestions}`}
+      </span>
+    </div>
+  );
+
   const liveQuestion = questions[liveIndex];
   const liveOptions = useMemo(() => {
     if (!liveQuestion) return [];
@@ -816,8 +923,8 @@ export function SmartGame({
       label,
       isCorrect: i === liveQuestion.correct,
     }));
-    return seededShuffle(opts, `smart-opts:${liveQuestion.ar}:${liveIndex}:${mode}`);
-  }, [liveQuestion, lang, liveIndex, mode]);
+    return seededShuffle(opts, `smart-opts:${match?.seed ?? ""}:${liveQuestion.id}:${liveIndex}`);
+  }, [liveQuestion, lang, liveIndex, match?.seed]);
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col gap-4 px-4 pb-safe">
@@ -832,6 +939,9 @@ export function SmartGame({
               5 ⚔️ 10{t.secondsShort}
             </div>
             <p className="relative mx-auto mt-2 max-w-md font-bold leading-relaxed">{t.smartHow}</p>
+            <p className="relative mx-auto mt-2 w-fit rounded-full bg-[#2a1e00] px-4 py-1.5 font-black text-white">
+              {t.newQuestionsEveryMatch}
+            </p>
             <div className="relative mt-4 grid grid-cols-3 gap-2 text-sm font-black">
               {[
                 { icon: "🌍", label: t.stepCountry },
@@ -990,6 +1100,14 @@ export function SmartGame({
                   : t.searchingHint}
             </p>
 
+            {match && match.questions.length !== 5 && (
+              <p className="mt-2 font-bold text-[var(--dim)]">✨ {t.preparingQuestions}</p>
+            )}
+            {match && match.questions.length === 5 && (
+              <p className="mt-2 font-bold text-[var(--dim)]">
+                {match.questionsSource === "ai" ? `✨ ${t.aiQuestions}` : `🔀 ${t.freshQuestions}`}
+              </p>
+            )}
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2 font-black">
               <span className="rounded-full bg-[var(--bg-deep)] px-4 py-2">
                 📍 {cityDisplay(cityKey, lang)}
@@ -1068,7 +1186,7 @@ export function SmartGame({
                 </button>
                 <button
                   type="button"
-                  onClick={startTraining}
+                  onClick={() => void startTraining()}
                   className="font-display min-h-13 flex-1 rounded-full bg-[var(--surface)] px-3 py-3 text-lg font-black text-[var(--surface-ink)] transition-transform active:scale-[0.98]"
                 >
                   🤖 {t.playTraining}
@@ -1112,15 +1230,45 @@ export function SmartGame({
               <div className="truncate text-sm font-bold text-[var(--dim)]">{oppLabel}</div>
             </div>
           </div>
-          <div
-            className="font-display score-in mt-5 text-8xl font-black leading-none"
-            style={{ color: ACCENT }}
-            aria-live="polite"
-            aria-label={`${t.getReady} ${Math.max(1, Math.ceil(-elapsed / 1000))}`}
+          {questions.length === 5 ? (
+            <>
+              <div
+                className="font-display score-in mt-5 text-8xl font-black leading-none"
+                style={{ color: ACCENT }}
+                aria-live="polite"
+                aria-label={`${t.getReady} ${Math.max(1, Math.ceil(-elapsed / 1000))}`}
+              >
+                {Math.max(1, Math.ceil(-elapsed / 1000))}
+              </div>
+              <p className="mt-2 font-black text-[var(--dim)]">{t.getReady}</p>
+              <p className="mt-1 font-bold text-[var(--dim)]">
+                {questionsSource === "ai" ? `✨ ${t.aiQuestions}` : `🔀 ${t.freshQuestions}`}
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="mt-5 text-6xl" aria-hidden>✨</div>
+              <p className="mt-2 font-black text-[var(--dim)]" role="status" aria-live="polite">
+                {t.preparingQuestions}
+              </p>
+            </>
+          )}
+        </section>
+      )}
+
+      {phase === "preparing" && (
+        <section className="rounded-[2rem] bg-[var(--panel)] p-6 text-center shadow-lg">
+          <div className="text-6xl" aria-hidden>✨</div>
+          <p className="font-display mt-3 text-2xl font-black" role="status" aria-live="polite">
+            {t.preparingQuestions}
+          </p>
+          <button
+            type="button"
+            onClick={() => setPhase("setup")}
+            className="font-display mt-5 min-h-13 rounded-full bg-[var(--bg-deep)] px-6 py-3 text-lg font-black transition-transform active:scale-[0.98]"
           >
-            {Math.max(1, Math.ceil(-elapsed / 1000))}
-          </div>
-          <p className="mt-2 font-black text-[var(--dim)]">{t.getReady}</p>
+            {t.cancelSearch}
+          </button>
         </section>
       )}
 
@@ -1167,6 +1315,7 @@ export function SmartGame({
               }}
             />
           </div>
+          {questionChips(liveQuestion, questionsSource)}
           <section className="rounded-[2rem] bg-[var(--surface)] p-6 text-center text-[var(--surface-ink)]">
             <h2 className="font-display text-2xl font-black leading-snug">
               {lang === "ar" ? liveQuestion.ar : liveQuestion.en}
@@ -1247,6 +1396,7 @@ export function SmartGame({
               }}
             />
           </div>
+          {questionChips(botQuestion, botSource)}
           <section className="rounded-[2rem] bg-[var(--surface)] p-6 text-center text-[var(--surface-ink)]">
             <h2 className="font-display text-2xl font-black leading-snug">
               {lang === "ar" ? botQuestion.ar : botQuestion.en}

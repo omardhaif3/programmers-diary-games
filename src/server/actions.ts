@@ -1,10 +1,19 @@
-// Actions for «طابق لون مدينتك» — a daily color-matching game.
-// Gameplay is client-side (deterministic daily target seeded by date);
-// the server only stores submitted scores for the by-city leaderboard.
+// Actions for «مدينتك أذكى؟» — daily games platform.
+// «أذكى مدينة» questions are AI-generated fresh per match (one shared set
+// per day in daily mode) via ctx.inference, stored on the match so both
+// players answer the exact same set; a large rotating bank (questions.ts)
+// is the fallback when generation is unavailable, picked avoiding every
+// question either player has already seen.
 
-import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, asc, desc, eq, isNull, ne, or } from "drizzle-orm";
+import { defineAction, InferenceSchemaError, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
+import { and, asc, desc, eq, isNull, lt, ne, or } from "drizzle-orm";
 import * as schema from "./schema";
+import {
+  pickBankQuestions,
+  shuffleOptions,
+  type Category,
+  type Question,
+} from "./questions";
 
 const scoreRow = z.object({
   id: z.number(),
@@ -27,6 +36,20 @@ const cityRow = z.object({
   winRate: z.number(),
 });
 
+const questionRow = z.object({
+  id: z.string(),
+  category: z.enum([
+    "geography", "science", "history", "sports", "arts",
+    "nature", "technology", "math", "food", "culture",
+  ]),
+  difficulty: z.enum(["easy", "medium", "hard"]),
+  ar: z.string(),
+  en: z.string(),
+  optionsAr: z.array(z.string()),
+  optionsEn: z.array(z.string()),
+  correct: z.number(),
+});
+
 const matchJoinRequest = z.object({
   token: z.string().min(8).max(80),
   // Persistent identity for distinct-player stats (token itself is per-tab,
@@ -36,6 +59,9 @@ const matchJoinRequest = z.object({
   name: z.string().trim().max(24).optional(),
   mode: z.enum(["daily", "free"]).default("free"),
   dateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  // Bank-question ids this player has already seen, so fallback picks
+  // never repeat a question for them.
+  seenIds: z.array(z.string().max(40)).max(250).optional(),
 });
 
 const matchStateResponse = z.object({
@@ -55,6 +81,10 @@ const matchStateResponse = z.object({
   myScore: z.number(),
   myAnswers: z.array(z.number().nullable()),
   awarded: z.boolean(),
+  // The match's 5 questions (same for both players), empty until the
+  // AI/bank set is attached by generateQuestionSet.
+  questions: z.array(questionRow),
+  questionsSource: z.enum(["ai", "bank"]).nullable(),
   // Live presence hints for the searching screen.
   playersOnline: z.number(),
   searchingCount: z.number(),
@@ -66,6 +96,10 @@ const ANSWER_MS = 10_000;
 const ROUND_MS = 13_500;
 const TOTAL_MS = ROUND_MS * 5;
 const COUNTDOWN_MS = 3_500;
+// When the second player joins before the question set is attached, the
+// VS countdown stretches to this long; attaching pulls the start back to
+// attach-time + 2.5s so both clients sync on the same questions.
+const QUESTIONS_WAIT_MS = 20_000;
 // A waiting entry stays matchable only while its owner keeps polling
 // (lastSeen), not for a fixed window after creation: an actively searching
 // player never expires, a closed tab drops out of the queue quickly.
@@ -464,6 +498,86 @@ export const Actions = {
       return { ok: false };
     },
   }),
+
+  generateQuestionSet: defineAction({
+    description:
+      "Generates a fresh AI question set for «أذكى مدينة» (shared daily set in daily mode, rotating-bank fallback) and attaches it to the match so both players get the same questions; without a matchId it returns a set for training play.",
+    request: z.object({
+      token: z.string().min(8).max(80),
+      mode: z.enum(["daily", "free"]).default("free"),
+      dateKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      seenIds: z.array(z.string().max(40)).max(250).optional(),
+      matchId: z.number().int().positive().optional(),
+    }),
+    response: z.object({
+      questions: z.array(questionRow),
+      source: z.enum(["ai", "bank"]),
+      state: matchStateResponse.nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (args.matchId) {
+        const match = await loadMatch(ctx, args.matchId);
+        if (!match || (match.p1Token !== args.token && match.p2Token !== args.token)) {
+          return { questions: [], source: "bank" as const, state: null };
+        }
+        if (match.questionsJson) {
+          const state = await stateFor(ctx, match, args.token);
+          return {
+            questions: state.questions,
+            source: match.questionsSource ?? "bank",
+            state,
+          };
+        }
+        const seen = [...parseSeen(match.p1SeenJson), ...(args.seenIds ?? [])];
+        const set =
+          match.mode === "daily"
+            ? await dailyQuestionSet(ctx, match.dateKey || args.dateKey)
+            : await freshQuestionSet(ctx, `match:${match.id}:${match.seed}`, seen);
+        const now = Date.now();
+        // Attach only before the round clock starts; after that both
+        // clients are on the deterministic bank fallback and a swap would
+        // split the match. Attaching during the countdown pulls the
+        // start to now + 2.5s so both players sync on these questions.
+        if (match.status === "waiting" || (match.status === "playing" && match.startedAt !== null && now < match.startedAt)) {
+          await db
+            .update(schema.matches)
+            .set({
+              questionsJson: JSON.stringify(set.questions),
+              questionsSource: set.source,
+              ...(match.status === "playing" ? { startedAt: now + 2_500 } : {}),
+              updatedAt: new Date(),
+            })
+            .where(and(eq(schema.matches.id, match.id), isNull(schema.matches.questionsJson)));
+          ctx.invalidateQueries();
+        }
+        const fresh = (await loadMatch(ctx, match.id)) ?? match;
+        const state = await stateFor(ctx, fresh, args.token);
+        return {
+          questions: state.questions.length ? state.questions : set.questions,
+          source: fresh.questionsSource ?? set.source,
+          state,
+        };
+      }
+      // Training play (no match): daily set, or a fresh set rate-limited
+      // per player so the endpoint cannot be farmed for generations.
+      if (args.mode === "daily") {
+        const set = await dailyQuestionSet(ctx, args.dateKey);
+        return { questions: set.questions, source: set.source, state: null };
+      }
+      const last = trainingGenAt.get(args.token) ?? 0;
+      if (Date.now() - last < 15_000) {
+        return {
+          questions: pickBankQuestions(`training:${args.token}:${Date.now()}`, args.seenIds ?? []),
+          source: "bank" as const,
+          state: null,
+        };
+      }
+      trainingGenAt.set(args.token, Date.now());
+      const set = await freshQuestionSet(ctx, `training:${args.token}:${Date.now()}`, args.seenIds ?? []);
+      return { questions: set.questions, source: set.source, state: null };
+    },
+  }),
 } satisfies ActionsModule;
 
 type MatchRow = typeof schema.matches.$inferSelect;
@@ -471,6 +585,240 @@ type JoinArgs = z.infer<typeof matchJoinRequest>;
 
 function utcDateKey(now = new Date()): string {
   return now.toISOString().slice(0, 10);
+}
+
+// ---- AI question generation ----
+
+const trainingGenAt = new Map<string, number>();
+
+const CATEGORIES: Category[] = [
+  "geography", "science", "history", "sports", "arts",
+  "nature", "technology", "math", "food", "culture",
+];
+
+const aiSetSchema = z.object({
+  questions: z
+    .array(
+      z.object({
+        category: z.enum([
+          "geography", "science", "history", "sports", "arts",
+          "nature", "technology", "math", "food", "culture",
+        ]),
+        difficulty: z.enum(["easy", "medium", "hard"]),
+        ar: z.string().min(5).max(220),
+        en: z.string().min(5).max(220),
+        optionsAr: z.array(z.string().min(1).max(80)).length(4),
+        optionsEn: z.array(z.string().min(1).max(80)).length(4),
+        correct: z.number().int().min(0).max(3),
+      }),
+    )
+    .length(5),
+});
+
+function hashText(str: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function parseSeen(raw: string | null | undefined): string[] {
+  try {
+    const arr = JSON.parse(raw ?? "[]") as unknown;
+    if (Array.isArray(arr)) return arr.filter((x): x is string => typeof x === "string");
+  } catch {
+    /* fall through */
+  }
+  return [];
+}
+
+function parseQuestions(raw: string | null | undefined): Question[] {
+  try {
+    const arr = JSON.parse(raw ?? "[]") as unknown;
+    if (Array.isArray(arr)) {
+      const parsed = z.array(questionRow).safeParse(arr);
+      if (parsed.success && parsed.data.length === 5) return parsed.data as Question[];
+    }
+  } catch {
+    /* fall through */
+  }
+  return [];
+}
+
+/** Semantic sanity checks beyond the schema shape. */
+function validAiQuestions(qs: z.infer<typeof aiSetSchema>["questions"]): boolean {
+  const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+  if (new Set(qs.map((q) => norm(q.ar))).size !== 5) return false;
+  if (new Set(qs.map((q) => q.category)).size < 4) return false;
+  for (const q of qs) {
+    if (!/[\u0600-\u06FF]/.test(q.ar)) return false;
+    if (!/[A-Za-z]/.test(q.en)) return false;
+    if (new Set(q.optionsAr.map(norm)).size !== 4) return false;
+    if (new Set(q.optionsEn.map(norm)).size !== 4) return false;
+    if (q.optionsAr.some((o) => !/[\u0600-\u06FF0-9]/.test(o))) return false;
+  }
+  return true;
+}
+
+/**
+ * One fresh AI set, or null when generation is unavailable/invalid.
+ * Categories rotate per set, difficulty is 2 easy + 2 medium + 1 hard,
+ * and recent questions are listed as do-not-repeat.
+ */
+async function aiGenerate(
+  ctx: Ctx,
+  seed: string,
+  avoidTexts: string[],
+): Promise<Question[] | null> {
+  const rand = (() => {
+    let a = parseInt(hashText(seed), 36) || 1;
+    return () => {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  })();
+  const cats = [...CATEGORIES];
+  for (let i = cats.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = cats[i] as Category;
+    cats[i] = cats[j] as Category;
+    cats[j] = tmp;
+  }
+  const slots = cats.slice(0, 5).map((category, i) => ({
+    category,
+    difficulty: (["easy", "easy", "medium", "medium", "hard"] as const)[i] as string,
+  }));
+  // Shuffle slot order so difficulty does not always ramp the same way.
+  for (let i = slots.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = slots[i] as (typeof slots)[number];
+    slots[i] = slots[j] as (typeof slots)[number];
+    slots[j] = tmp;
+  }
+  const avoid = avoidTexts.slice(0, 40);
+  const prompt = [
+    "Generate exactly 5 multiple-choice general-knowledge trivia questions for a fast city-vs-city quiz game played by Arabic and English speakers of all ages.",
+    "Slots (in order): " +
+      slots.map((s, i) => `${i + 1}. category=${s.category}, difficulty=${s.difficulty}`).join("; ") +
+      ".",
+    "Each question must appear in Modern Standard Arabic (ar) and English (en) with the same meaning, 4 short options in each language in the same order, and `correct` = index of the one correct option. Vary the correct position across questions.",
+    "Rules: only timeless, well-established, unambiguous facts with exactly one defensible answer; plausible but clearly wrong distractors; no politics, no religion, no current events, no opinions, no trick questions; keep numbers identical in both languages using Western digits; options must not repeat within a question.",
+    avoid.length
+      ? "Do NOT repeat or rephrase any of these recent questions:\n- " + avoid.join("\n- ")
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  // One retry when the model returns a malformed/invalid set; timeouts
+  // and service errors fall back to the bank immediately.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const out = await ctx.inference.complete(prompt, {
+        schema: aiSetSchema,
+        system: "You are a careful trivia writer for a bilingual Arabic/English quiz game.",
+        timeout_secs: 20,
+      });
+      if (!validAiQuestions(out.questions)) continue;
+      return out.questions.map((q) =>
+        shuffleOptions(
+          { ...q, id: `ai-${hashText(q.ar)}` },
+          `ai-opts:${seed}:${q.ar}`,
+        ),
+      );
+    } catch (e) {
+      if (!InferenceSchemaError.is(e)) return null;
+    }
+  }
+  return null;
+}
+
+async function recentAvoidTexts(ctx: Ctx): Promise<string[]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.questionSets)
+    .orderBy(desc(schema.questionSets.id))
+    .limit(12);
+  const texts: string[] = [];
+  for (const row of rows) {
+    for (const q of parseQuestions(row.questionsJson)) texts.push(q.ar);
+  }
+  return texts;
+}
+
+async function storeQuestionSet(
+  ctx: Ctx,
+  dateKey: string | null,
+  source: "ai" | "bank",
+  questions: Question[],
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const [inserted] = await db
+    .insert(schema.questionSets)
+    .values({ dateKey, source, questionsJson: JSON.stringify(questions) })
+    .returning();
+  if (inserted) {
+    // Keep the table bounded; only recent sets matter for avoid-lists,
+    // but never prune a daily set younger than a week of ids.
+    await db
+      .delete(schema.questionSets)
+      .where(and(lt(schema.questionSets.id, inserted.id - 300), isNull(schema.questionSets.dateKey)));
+  }
+}
+
+/** Fresh per-match set: AI first, rotating bank (seen-avoiding) fallback. */
+async function freshQuestionSet(
+  ctx: Ctx,
+  seed: string,
+  seenIds: string[],
+): Promise<{ questions: Question[]; source: "ai" | "bank" }> {
+  const ai = await aiGenerate(ctx, seed, await recentAvoidTexts(ctx));
+  if (ai) {
+    await storeQuestionSet(ctx, null, "ai", ai);
+    return { questions: ai, source: "ai" };
+  }
+  const bank = pickBankQuestions(seed, seenIds);
+  await storeQuestionSet(ctx, null, "bank", bank);
+  return { questions: bank, source: "bank" };
+}
+
+/** The shared daily set: generated once per day, reused by all daily play. */
+async function dailyQuestionSet(
+  ctx: Ctx,
+  dateKey: string,
+): Promise<{ questions: Question[]; source: "ai" | "bank" }> {
+  const db = ctx.db<typeof schema>();
+  const load = async () => {
+    const rows = await db
+      .select()
+      .from(schema.questionSets)
+      .where(eq(schema.questionSets.dateKey, dateKey))
+      .orderBy(desc(schema.questionSets.id))
+      .limit(1);
+    return rows[0] ?? null;
+  };
+  const existing = await load();
+  if (existing) {
+    const questions = parseQuestions(existing.questionsJson);
+    if (questions.length === 5) return { questions, source: existing.source };
+  }
+  const ai = await aiGenerate(ctx, `daily:${dateKey}`, await recentAvoidTexts(ctx));
+  const set = ai
+    ? { questions: ai, source: "ai" as const }
+    : { questions: pickBankQuestions(`daily:${dateKey}`, []), source: "bank" as const };
+  // A parallel first-player may have stored today's set while we generated.
+  const raced = await load();
+  if (raced) {
+    const questions = parseQuestions(raced.questionsJson);
+    if (questions.length === 5) return { questions, source: raced.source };
+  }
+  await storeQuestionSet(ctx, dateKey, set.source, set.questions);
+  return set;
 }
 
 function parseAnswers(raw: string): (number | null)[] {
@@ -505,6 +853,8 @@ function emptyState(now: number): z.infer<typeof matchStateResponse> {
     myScore: 0,
     myAnswers: [null, null, null, null, null],
     awarded: false,
+    questions: [],
+    questionsSource: null,
     playersOnline: 0,
     searchingCount: 0,
     queuePosition: 0,
@@ -576,6 +926,8 @@ async function stateFor(
     myScore: isP1 ? match.p1Score : match.p2Score,
     myAnswers: parseAnswers(isP1 ? match.p1Answers : match.p2Answers),
     awarded: match.awarded === 1,
+    questions: parseQuestions(match.questionsJson),
+    questionsSource: match.questionsSource,
     ...presence,
   };
 }
@@ -672,6 +1024,7 @@ async function refreshWaiting(
       : match.mode === "free"
         ? match.seed
         : `smart-free:${now}:${Math.random()}`;
+  const intentChanged = match.mode !== args.mode || match.dateKey !== args.dateKey;
   const [updated] = await db
     .update(schema.matches)
     .set({
@@ -679,6 +1032,10 @@ async function refreshWaiting(
       mode: args.mode,
       seed,
       dateKey: args.dateKey,
+      // A mode/day switch invalidates the attached set (daily set differs
+      // from a free set); the client re-triggers generation.
+      ...(intentChanged ? { questionsJson: null, questionsSource: null } : {}),
+      p1SeenJson: JSON.stringify(args.seenIds ?? parseSeen(match.p1SeenJson)),
       p1StatsToken: args.statsToken ?? match.p1StatsToken,
       p1City: args.city,
       p1Name: args.name && args.name.length > 0 ? args.name : null,
@@ -753,6 +1110,7 @@ async function createMatch(
           dateKey: args.dateKey,
           p1Token: args.token,
           p1StatsToken: args.statsToken ?? null,
+          p1SeenJson: JSON.stringify(args.seenIds ?? []),
           p1City: args.city,
           p1Name: args.name && args.name.length > 0 ? args.name : null,
           p1LastSeen: now,
@@ -776,6 +1134,23 @@ async function joinMatch(
   now: number,
 ): Promise<MatchRow | null> {
   const db = ctx.db<typeof schema>();
+  const current = await loadMatch(ctx, matchId);
+  if (!current || current.status !== "waiting" || current.p2Token) return null;
+  // Bank fallback set picked for the creator may repeat questions the
+  // joiner has seen: re-pick avoiding both players' seen lists (free mode
+  // only — the daily set is shared by everyone that day). AI sets are
+  // fresh, so they never need this.
+  let questionsJson = current.questionsJson;
+  if (current.mode === "free" && current.questionsSource === "bank" && questionsJson) {
+    const joinerSeen = new Set(args.seenIds ?? []);
+    const attached = parseQuestions(questionsJson);
+    if (attached.some((q) => joinerSeen.has(q.id))) {
+      const seen = [...parseSeen(current.p1SeenJson), ...(args.seenIds ?? [])];
+      questionsJson = JSON.stringify(
+        pickBankQuestions(`match:${current.id}:${current.seed}:join`, seen),
+      );
+    }
+  }
   const [joined] = await db
     .update(schema.matches)
     .set({
@@ -785,7 +1160,10 @@ async function joinMatch(
       p2Name: args.name && args.name.length > 0 ? args.name : null,
       p2LastSeen: now,
       status: "playing",
-      startedAt: now + COUNTDOWN_MS,
+      questionsJson,
+      // No set attached yet: stretch the VS countdown while the AI set
+      // generates; attaching pulls the start back (see generateQuestionSet).
+      startedAt: now + (questionsJson ? COUNTDOWN_MS : QUESTIONS_WAIT_MS),
       updatedAt: new Date(),
     })
     .where(

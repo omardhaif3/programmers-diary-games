@@ -58,12 +58,34 @@ export const matches = sqliteTable("matches", {
   p2Score: integer("p2_score").notNull().default(0),
   p2LastSeen: integer("p2_last_seen").notNull().default(0),
   startedAt: integer("started_at"),
+  // The match's 5 questions as JSON (AI-generated per match, the shared
+  // daily set, or a rotating-bank pick) so both players answer the exact
+  // same set. Null until generateQuestionSet attaches them.
+  questionsJson: text("questions_json"),
+  questionsSource: text("questions_source", { enum: ["ai", "bank"] }),
+  // Creator's seen bank-question ids, so a bank fallback pick at join time
+  // can avoid repeats for both players.
+  p1SeenJson: text("p1_seen_json").notNull().default("[]"),
   dateKey: text("date_key").notNull().default(""),
   awarded: integer("awarded").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Generated «أذكى مدينة» question sets. Rows with a date_key are that
+// day's shared daily set (one AI generation per day, reused by every daily
+// match); rows without are per-match free sets, kept so the next AI
+// generation can avoid repeating recent questions.
+export const questionSets = sqliteTable("question_sets", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  dateKey: text("date_key"),
+  source: text("source", { enum: ["ai", "bank"] }).notNull(),
+  questionsJson: text("questions_json").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });
