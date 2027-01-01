@@ -307,6 +307,7 @@ const actions = {
     let m = await loadMatch(args.matchId);
     if (!m) return emptyState();
     const me = m.p1.token === args.token ? m.p1 : m.p2 && m.p2.token === args.token ? m.p2 : null;
+    if (!me) return emptyState();
     if (me && m.status === "playing" && m.startedAt) {
       const roundStart = m.startedAt + args.qIndex * ROUND_MS;
       const answerEnd = roundStart + ANSWER_MS;

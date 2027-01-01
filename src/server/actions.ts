@@ -358,6 +358,7 @@ export const Actions = {
       const now = Date.now();
       const isP1 = match.p1Token === args.token;
       const isP2 = match.p2Token === args.token;
+      if (!isP1 && !isP2) return emptyState(Date.now());
       if ((isP1 || isP2) && match.status === "playing" && match.startedAt) {
         const roundStart = match.startedAt + args.qIndex * ROUND_MS;
         const answerEnd = roundStart + ANSWER_MS;
