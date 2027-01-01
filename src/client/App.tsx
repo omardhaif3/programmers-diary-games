@@ -65,12 +65,12 @@ function GameIcon({ game }: { game: GameId }) {
           <path
             d="M32 54 C14 40 8 29 8 20 A12 12 0 0 1 32 14 A12 12 0 0 1 56 20 C56 29 50 40 32 54Z"
             fill="none"
-            stroke="#ffc93c"
+            stroke="#ff8a3c"
             strokeWidth="5"
             strokeLinecap="round"
             strokeDasharray="200"
           />
-          <circle cx="56" cy="20" r="5" fill="#ffc93c" />
+          <circle cx="56" cy="20" r="5" fill="#ff8a3c" />
         </svg>
       );
   }
@@ -146,20 +146,24 @@ export function App() {
     );
   }
 
+  // All five games render as identical cards — same width, height, icon box,
+  // and play chip — so the flagship reads as a game, not a page hero.
   const cards: {
     id: GameId;
     title: string;
     desc: string;
     accent: string;
     scoreSuffix: string;
+    playLabel: string;
   }[] = [
-    { id: "color", title: t.colorTitle, desc: t.colorDesc, accent: "#ff5a5f", scoreSuffix: "٪" },
-    { id: "rare", title: t.rareTitle, desc: t.rareDesc, accent: "#7c5cff", scoreSuffix: " / 700" },
-    { id: "place", title: t.placeTitle, desc: t.placeDesc, accent: "#00b8a9", scoreSuffix: " / 500" },
-    { id: "draw", title: t.drawTitle, desc: t.drawDesc, accent: "#ffc93c", scoreSuffix: "٪" },
+    { id: "smart", title: t.smartTitle, desc: t.smartDesc, accent: "#ffc93c", scoreSuffix: ` ${t.points}`, playLabel: t.battleStart },
+    { id: "color", title: t.colorTitle, desc: t.colorDesc, accent: "#ff5a5f", scoreSuffix: "٪", playLabel: t.playDaily },
+    { id: "rare", title: t.rareTitle, desc: t.rareDesc, accent: "#7c5cff", scoreSuffix: " / 700", playLabel: t.playDaily },
+    { id: "place", title: t.placeTitle, desc: t.placeDesc, accent: "#00b8a9", scoreSuffix: " / 500", playLabel: t.playDaily },
+    { id: "draw", title: t.drawTitle, desc: t.drawDesc, accent: "#ff8a3c", scoreSuffix: "٪", playLabel: t.playDaily },
   ];
 
-  const playedCount = cards.filter((c) => dailyScore(c.id) !== null).length + (dailyScore("smart") !== null ? 1 : 0);
+  const playedCount = cards.filter((c) => dailyScore(c.id) !== null).length;
 
   return (
     <div dir={lang === "ar" ? "rtl" : "ltr"} className="min-h-dvh bg-[var(--bg)] text-[var(--text)]">
@@ -216,11 +220,12 @@ export function App() {
             )}
           </h1>
           <p className="mt-2 text-[var(--dim)]">{t.hubSub}</p>
+          {leader && (
+            <p className="font-display mx-auto mt-3 w-fit max-w-full truncate rounded-full bg-[var(--panel)] px-4 py-1.5 text-sm font-black text-[var(--accent)]">
+              👑 {t.leadingCity} {t.boardDaily}: {cityDisplay(leader.city, lang)} · {leader.points} {t.totalPointsLabel} · ✓ {leader.correct} {t.correctAnswers}
+            </p>
+          )}
           <div className="mt-3 flex items-center justify-center gap-1.5" aria-hidden>
-            <span
-              className="h-2.5 w-8 rounded-full"
-              style={{ background: dailyScore("smart") !== null ? "#ffc93c" : "var(--border)" }}
-            />
             {cards.map((c) => (
               <span
                 key={c.id}
@@ -235,45 +240,6 @@ export function App() {
         </div>
 
         <div className="flex flex-col gap-3 pb-4">
-          {(() => {
-            const done = dailyScore("smart");
-            const best = progress.best.smart;
-            return (
-              <button
-                type="button"
-                onClick={() => setScreen("smart")}
-                aria-label={`${t.smartTitle} — ${done !== null ? `${t.todayScore}: ${done}` : t.playDaily}`}
-                className="relative overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#ffc93c] via-[#ff9a3c] to-[#ff5a5f] p-6 text-start text-[#2a1e00] shadow-xl transition-transform active:scale-[0.98]"
-              >
-                <span className="absolute -top-6 end-4 text-[7rem] leading-none opacity-20" aria-hidden>🏆</span>
-                <span className="rounded-full bg-[#2a1e00] px-3 py-1 text-xs font-black text-[#ffc93c]">
-                  {t.flagship}
-                </span>
-                <span className="font-display mt-3 block text-4xl font-black leading-tight">{t.smartTitle}</span>
-                <span className="mt-1 block max-w-[85%] font-bold leading-relaxed">{t.smartDesc}</span>
-                {leader && (
-                  <span className="mt-2 block font-black">
-                    👑 {t.leadingCity} {t.boardDaily}: {cityDisplay(leader.city, lang)} · {leader.points} {t.totalPointsLabel} · ✓ {leader.correct} {t.correctAnswers}
-                  </span>
-                )}
-                <span className="mt-4 flex flex-wrap gap-1.5">
-                  {done !== null ? (
-                    <span className="rounded-full bg-[#2a1e00] px-4 py-1.5 font-black text-white">
-                      {t.todayScore}: {done} {t.points} ✓
-                    </span>
-                  ) : (
-                    <span className="rounded-full bg-[#2a1e00] px-4 py-1.5 font-black text-white">{t.battleStart}</span>
-                  )}
-                  {best !== undefined && (
-                    <span className="rounded-full bg-white/40 px-3 py-1.5 text-sm font-black">
-                      {t.best}: {best}
-                    </span>
-                  )}
-                </span>
-              </button>
-            );
-          })()}
-
           {cards.map((card) => {
             const done = dailyScore(card.id);
             const best = progress.best[card.id];
@@ -282,8 +248,8 @@ export function App() {
                 key={card.id}
                 type="button"
                 onClick={() => setScreen(card.id)}
-                aria-label={`${card.title} — ${done !== null ? `${t.todayScore}: ${done}${card.scoreSuffix}` : t.playDaily}`}
-                className="group flex items-center gap-4 rounded-[2rem] bg-[var(--panel)] p-5 text-start shadow-lg transition-transform active:scale-[0.98]"
+                aria-label={`${card.title} — ${done !== null ? `${t.todayScore}: ${done}${card.scoreSuffix}` : card.playLabel}`}
+                className="group flex min-h-[10rem] w-full items-center gap-4 rounded-[2rem] bg-[var(--panel)] p-5 text-start shadow-lg transition-transform active:scale-[0.98]"
                 style={{ boxShadow: `inset 0 0 0 2px ${card.accent}33, 0 14px 30px rgba(0,0,0,0.3)` }}
               >
                 <span
@@ -293,8 +259,8 @@ export function App() {
                   <GameIcon game={card.id} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="font-display block text-2xl font-black leading-tight">{card.title}</span>
-                  <span className="mt-1 block text-sm leading-relaxed text-[var(--dim)]">{card.desc}</span>
+                  <span className="font-display block truncate text-[1.375rem] font-black leading-tight">{card.title}</span>
+                  <span className="mt-1 line-clamp-2 block text-sm leading-relaxed text-[var(--dim)]">{card.desc}</span>
                   <span className="mt-2 flex flex-wrap gap-1.5">
                     {done !== null ? (
                       <span
@@ -309,7 +275,7 @@ export function App() {
                         className="rounded-full px-3 py-1 text-sm font-black text-[#141428]"
                         style={{ background: card.accent }}
                       >
-                        {t.playDaily}
+                        <span aria-hidden>▶</span> {card.playLabel}
                       </span>
                     )}
                     {best !== undefined && (

@@ -98,7 +98,7 @@ const ar = {
   drawTooSmall: "ارسم شكلاً أكبر حتى أستطيع تقييمه",
   // Smart city game
   smartTitle: "أذكى مدينة",
-  smartDesc: "٥ أسئلة سريعة ضد لاعب حقيقي — دافع عن مدينتك وارفعها في الصدارة!",
+  smartDesc: "٥ أسئلة سريعة ضد لاعب حقيقي — دافع عن مدينتك!",
   smartHow: "كل إجابة صحيحة نقاط لمدينتك، وكلما أسرعت زادت النقاط. عندك ١٠ ثوانٍ لكل سؤال.",
   flagship: "اللعبة الرائدة",
   yourCity: "مدينتك",
@@ -313,7 +313,7 @@ const en: typeof ar = {
   tryAgain: "Try again",
   drawTooSmall: "Draw a bigger shape so I can judge it",
   smartTitle: "Smartest City",
-  smartDesc: "5 quick questions vs a real player — defend your city and lift it up the board!",
+  smartDesc: "5 quick questions vs a real player — defend your city!",
   smartHow: "Every correct answer earns points for your city, faster = more. 10 seconds per question.",
   flagship: "Flagship game",
   yourCity: "Your city",
