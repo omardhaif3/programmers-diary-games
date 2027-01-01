@@ -36,6 +36,13 @@
       "when": 1798837011991,
       "tag": "0005_city_stats_leaderboard",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1798840418428,
+      "tag": "0006_match_stats_tokens",
+      "breakpoints": true
     }
   ]
 }

@@ -77,6 +77,7 @@ type Mode = "daily" | "free";
 type MatchState = ApiResponse<typeof api, "matchState">;
 type CityRow = ApiResponse<typeof api, "cityLeaderboard">["rows"][number];
 
+/** Persistent identity (distinct-player stats), stored across visits. */
 function playerToken(): string {
   const existing = loadSetting("player_token");
   if (existing && existing.length >= 8) return existing;
@@ -86,6 +87,23 @@ function playerToken(): string {
       : `p-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
   saveSetting("player_token", token);
   return token;
+}
+
+/**
+ * Match identity is per tab (sessionStorage): two tabs of one browser are
+ * two searchers who can pair, instead of one identity that only ever sees
+ * its own waiting room. Stats still count the persistent identity.
+ */
+function sessionToken(persistent: string): string {
+  try {
+    const existing = sessionStorage.getItem("yp_games_session");
+    if (existing && existing.length >= 6) return `${persistent}.${existing}`;
+    const suffix = Math.random().toString(36).slice(2, 12);
+    sessionStorage.setItem("yp_games_session", suffix);
+    return `${persistent}.${suffix}`;
+  } catch {
+    return `${persistent}.${Math.random().toString(36).slice(2, 12)}`;
+  }
 }
 
 export function CityLeaderboard({
@@ -211,8 +229,10 @@ export function SmartGame({
   const t = strings(lang);
   const today = todayKey();
   const queryClient = useQueryClient();
+  const statsTokenRef = useRef<string>("");
+  if (!statsTokenRef.current) statsTokenRef.current = playerToken();
   const tokenRef = useRef<string>("");
-  if (!tokenRef.current) tokenRef.current = playerToken();
+  if (!tokenRef.current) tokenRef.current = sessionToken(statsTokenRef.current);
 
   const [phase, setPhase] = useState<Phase>("setup");
   const [mode, setMode] = useState<Mode>(dailyDoneScore === null ? "daily" : "free");
@@ -232,6 +252,12 @@ export function SmartGame({
   const [gainByQ, setGainByQ] = useState<Record<number, number>>({});
   const submittedQRef = useRef<Set<number>>(new Set());
   const recordedRef = useRef(false);
+  // Search sequence invalidates in-flight search calls after cancel/training,
+  // so a late server reply can never resurrect a search the player left.
+  const searchSeqRef = useRef(0);
+  const searchInFlightRef = useRef(false);
+  const matchRef = useRef<MatchState | null>(null);
+  matchRef.current = match;
 
   // Training-opponent (bot) state
   const [opponentKey, setOpponentKey] = useState<string>("riyadh");
@@ -252,7 +278,8 @@ export function SmartGame({
   const botPlanRef = useRef<{ correct: boolean; points: number }[]>([]);
   const timerRef = useRef<number | null>(null);
 
-  const applyMatch = (m: MatchState) => {
+  const applyMatch = (m: MatchState, seq?: number) => {
+    if (seq !== undefined && seq !== searchSeqRef.current) return;
     offsetRef.current = m.serverNow - Date.now();
     setSearchStartServer((prev) => prev ?? m.serverNow);
     setMatch(m);
@@ -263,14 +290,21 @@ export function SmartGame({
 
   const joinArgs = (modeOverride?: Mode) => ({
     token: tokenRef.current,
+    statsToken: statsTokenRef.current,
     city: cityKey,
     name: name.trim() ? name.trim() : undefined,
     mode: modeOverride ?? mode,
     dateKey: today,
   });
 
+  const requestSearch = async (kind: "public" | "challenge", modeOverride?: Mode) =>
+    kind === "public"
+      ? await api.findMatch(joinArgs(modeOverride))
+      : await api.createChallenge(joinArgs(modeOverride));
+
   const startSearch = async (kind: "public" | "challenge", modeOverride?: Mode) => {
     if (modeOverride) setMode(modeOverride);
+    const seq = ++searchSeqRef.current;
     setSearchError(false);
     setJoinError(null);
     setSearchKind(kind);
@@ -283,22 +317,66 @@ export function SmartGame({
     recordedRef.current = false;
     setSubmitted(false);
     setOpponentType("real");
+    setMatch(null);
     setPhase("searching");
     try {
-      const m =
-        kind === "public"
-          ? await api.findMatch(joinArgs(modeOverride))
-          : await api.createChallenge(joinArgs(modeOverride));
-      applyMatch(m);
-      if (m.status === "waiting") setPhase("searching");
+      const m = await requestSearch(kind, modeOverride);
+      applyMatch(m, seq);
+      if (seq === searchSeqRef.current && m.status === "waiting") setPhase("searching");
     } catch {
-      setSearchError(true);
+      // Server asleep/unreachable: stay in searching; the retry loop below
+      // reconnects automatically (first Render wake can take ~a minute).
+      if (seq === searchSeqRef.current) setSearchError(true);
     }
   };
+
+  /**
+   * While searching, re-ask the server every few seconds. This is the
+   * client half of the matchmaking fix: findMatch merges two waiting
+   * rooms, so re-calling it guarantees two searchers meet even if both
+   * created queue entries in a race or one had a stale room. It also
+   * heartbeats our waiting entry so it never expires while we search,
+   * and reconnects after a cold-start failure.
+   */
+  const refind = async (seq: number) => {
+    if (searchInFlightRef.current || seq !== searchSeqRef.current) return;
+    searchInFlightRef.current = true;
+    try {
+      const m = await requestSearch(searchKind);
+      if (seq !== searchSeqRef.current) return;
+      setSearchError(false);
+      applyMatch(m, seq);
+    } catch {
+      if (seq === searchSeqRef.current) setSearchError(true);
+    } finally {
+      searchInFlightRef.current = false;
+    }
+  };
+  const refindRef = useRef(refind);
+  refindRef.current = refind;
+
+  useEffect(() => {
+    if (phase !== "searching") return;
+    const seq = searchSeqRef.current;
+    const id = window.setInterval(() => void refindRef.current(seq), 2_500);
+    return () => window.clearInterval(id);
+  }, [phase, searchKind]);
+
+  // Returning to the tab: search/match state refreshes immediately instead
+  // of waiting for throttled background timers.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (phase === "searching") void refindRef.current(searchSeqRef.current);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [phase]);
 
   const joinByCode = async () => {
     const code = codeInput.trim().toUpperCase();
     if (code.length < 4) return;
+    const seq = ++searchSeqRef.current;
     setJoinError(null);
     setSearchError(false);
     setSearchKind("challenge");
@@ -311,28 +389,68 @@ export function SmartGame({
     setOpponentType("real");
     try {
       const m = await api.joinChallenge({ ...joinArgs(), code });
+      if (seq !== searchSeqRef.current) return;
       if (m.error === "not_found") setJoinError(t.codeNotFound);
       else if (m.error === "full") setJoinError(t.codeFull);
       else if (m.error === "own") {
         setJoinError(t.codeOwn);
-        applyMatch(m);
+        applyMatch(m, seq);
         setPhase("searching");
       } else {
-        applyMatch(m);
+        applyMatch(m, seq);
       }
     } catch {
-      setSearchError(true);
-      setPhase("searching");
+      // Stay on setup so the entered code is not lost; the server may just
+      // be waking up — tapping join again reconnects.
+      if (seq === searchSeqRef.current) setJoinError(t.matchError);
     }
   };
 
   const cancelSearch = () => {
+    searchSeqRef.current += 1;
     if (match?.matchId && match.status === "waiting") {
       void api.cancelMatch({ matchId: match.matchId, token: tokenRef.current }).catch(() => {});
     }
     setMatch(null);
+    setSearchError(false);
     setPhase("setup");
   };
+
+  const handleBack = () => {
+    // Leaving while waiting must remove our queue entry, otherwise the
+    // next searcher pairs with a ghost (and our own next search would
+    // resurrect the stale room).
+    searchSeqRef.current += 1;
+    const current = matchRef.current;
+    if (current?.matchId && current.status === "waiting") {
+      void api
+        .cancelMatch({ matchId: current.matchId, token: tokenRef.current })
+        .catch(() => {});
+    }
+    onBack();
+  };
+
+  // Unmount (hub navigation) also cancels a waiting room.
+  useEffect(
+    () => () => {
+      const current = matchRef.current;
+      if (current?.matchId && current.status === "waiting") {
+        void api
+          .cancelMatch({ matchId: current.matchId, token: tokenRef.current })
+          .catch(() => {});
+      }
+    },
+    [],
+  );
+
+  // Lobby presence hint: who is online / searching right now.
+  const presence = useQuery({
+    queryKey: ["matchmaking-status"],
+    queryFn: () => api.matchmakingStatus({}),
+    enabled: phase === "setup",
+    retry: false,
+    refetchInterval: 5_000,
+  });
 
   // Poll live match state.
   const polling = (phase === "searching" || phase === "live" || phase === "result") && !!match?.matchId;
@@ -352,6 +470,13 @@ export function SmartGame({
       setMatch(matchQuery.data);
       if (matchQuery.data.status === "playing") {
         setPhase((p) => (p === "searching" ? "live" : p));
+      }
+      if (
+        (matchQuery.data.status === "cancelled" || matchQuery.data.status === "none") &&
+        phase === "searching"
+      ) {
+        // Our room expired or was merged away: re-enter the queue at once.
+        void refindRef.current(searchSeqRef.current);
       }
       if (matchQuery.data.awarded) {
         setSubmitted(true);
@@ -387,7 +512,7 @@ export function SmartGame({
         points: args.points,
         won: args.won,
         correct: args.correct,
-        token: tokenRef.current,
+        token: statsTokenRef.current,
         dateKey: today,
       }),
     onSuccess: () => {
@@ -458,6 +583,7 @@ export function SmartGame({
 
   // ---- Training opponent (fallback only) ----
   const startTraining = () => {
+    searchSeqRef.current += 1;
     if (match?.matchId && match.status === "waiting") {
       void api.cancelMatch({ matchId: match.matchId, token: tokenRef.current }).catch(() => {});
     }
@@ -562,8 +688,8 @@ export function SmartGame({
       : 0,
   );
   const showTraining =
-    searchError ||
-    (searchSecs >= TRAINING_AFTER_S && nowTick - trainingDismissedAt > TRAINING_AFTER_S * 1000);
+    searchSecs >= TRAINING_AFTER_S &&
+    nowTick - trainingDismissedAt > TRAINING_AFTER_S * 1000;
   const opponentLeft =
     isReal &&
     phase === "live" &&
@@ -624,6 +750,7 @@ export function SmartGame({
           : isPicked
             ? ACCENT
             : "var(--panel)";
+        const letter = lang === "ar" ? ["أ", "ب", "ج", "د"][i] : ["A", "B", "C", "D"][i];
         return (
           <button
             key={`${question.ar}-${opt.label}`}
@@ -631,14 +758,33 @@ export function SmartGame({
             disabled={disabled}
             onClick={() => onPick(i, opt.isCorrect)}
             aria-pressed={isPicked}
-            className="font-display min-h-14 rounded-2xl px-3 py-3 text-lg font-extrabold active:scale-[0.97] disabled:opacity-100"
+            className={`font-display flex min-h-16 items-center gap-2.5 rounded-2xl px-3.5 py-3 text-start text-lg font-extrabold active:scale-[0.97] disabled:opacity-100 ${
+              isPicked ? "option-pop" : ""
+            }`}
             style={{
               background: bg,
               color: revealed && (opt.isCorrect || isPicked) ? "#ffffff" : isPicked ? "#2a1e00" : "var(--text)",
+              boxShadow: isPicked
+                ? "0 0 0 3px rgba(255,201,60,0.45), 0 10px 22px rgba(0,0,0,0.28)"
+                : "inset 0 0 0 1px var(--border)",
             }}
           >
-            {opt.label}
-            {revealed && opt.isCorrect ? " ✓" : revealed && isPicked ? " ✗" : ""}
+            <span
+              aria-hidden
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-black"
+              style={{
+                background:
+                  revealed && (opt.isCorrect || isPicked)
+                    ? "rgba(255,255,255,0.25)"
+                    : isPicked
+                      ? "rgba(42,30,0,0.18)"
+                      : "var(--bg-deep)",
+                color: "inherit",
+              }}
+            >
+              {revealed && opt.isCorrect ? "✓" : revealed && isPicked ? "✗" : letter}
+            </span>
+            <span className="min-w-0 flex-1 leading-snug">{opt.label}</span>
           </button>
         );
       })}
@@ -658,18 +804,56 @@ export function SmartGame({
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col gap-4 px-4 pb-safe">
       <Confetti show={phase === "result" && won} />
-      <GameHeader t={t} title={t.smartTitle} accent={ACCENT} onBack={onBack} />
+      <GameHeader t={t} title={t.smartTitle} accent={ACCENT} onBack={handleBack} />
 
       {phase === "setup" && (
         <>
-          <p className="text-center text-[var(--dim)]">{t.smartDesc}</p>
-          <section className="rounded-[2rem] bg-gradient-to-br from-[#ffc93c] to-[#ff8a3c] p-5 text-center text-[#2a1e00]">
-            <div className="font-display text-5xl font-black">5 ⚔️ 10{t.secondsShort}</div>
-            <p className="mt-2 font-bold leading-relaxed">{t.smartHow}</p>
+          <section className="relative overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#ffc93c] via-[#ff9a3c] to-[#ff5a5f] p-5 text-center text-[#2a1e00] shadow-xl">
+            <span className="absolute -top-8 end-2 text-[7rem] leading-none opacity-15" aria-hidden>🏆</span>
+            <div className="font-display relative text-5xl font-black leading-tight">
+              5 ⚔️ 10{t.secondsShort}
+            </div>
+            <p className="relative mx-auto mt-2 max-w-md font-bold leading-relaxed">{t.smartHow}</p>
+            <div className="relative mt-4 grid grid-cols-3 gap-2 text-sm font-black">
+              {[
+                { icon: "📍", label: t.stepPick },
+                { icon: "🔎", label: t.stepSearch },
+                { icon: "👑", label: t.stepWin },
+              ].map((step, i) => (
+                <div key={step.label} className="rounded-2xl bg-white/35 px-2 py-2.5">
+                  <div className="text-xl" aria-hidden>{step.icon}</div>
+                  <div className="mt-0.5 leading-tight">
+                    {i + 1}. {step.label}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div
+              className="relative mx-auto mt-4 flex w-fit max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-full bg-[#2a1e00] px-4 py-2 font-black text-white"
+              role="status"
+              aria-live="polite"
+            >
+              <span className="live-dot h-2.5 w-2.5 shrink-0 rounded-full bg-[#2ee59d]" aria-hidden />
+              {presence.data ? (
+                presence.data.searchingCount > 0 ? (
+                  <span>
+                    {presence.data.searchingCount} {t.searchingNow} · {presence.data.playersOnline}{" "}
+                    {t.playersOnlineNow}
+                  </span>
+                ) : (
+                  <span>
+                    {presence.data.playersOnline} {t.playersOnlineNow} · {t.beFirstSearcher}
+                  </span>
+                )
+              ) : (
+                <span>{t.connectingServer}</span>
+              )}
+            </div>
           </section>
-          <section className="rounded-3xl bg-[var(--panel)] p-4">
-            <label htmlFor="smart-city" className="font-bold text-[var(--dim)]">
-              {t.pickCity}
+
+          <section className="rounded-[2rem] bg-[var(--panel)] p-4 shadow-lg">
+            <label htmlFor="smart-city" className="font-black text-[var(--dim)]">
+              📍 {t.pickCity}
             </label>
             <select
               id="smart-city"
@@ -678,7 +862,7 @@ export function SmartGame({
                 setCityKey(e.target.value);
                 saveSetting("city", e.target.value);
               }}
-              className="font-display mt-2 min-h-13 w-full rounded-2xl bg-[var(--bg-deep)] px-4 py-3 text-xl font-extrabold text-[var(--text)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              className="font-display mt-2 min-h-14 w-full rounded-2xl bg-[var(--bg-deep)] px-4 py-3 text-xl font-extrabold text-[var(--text)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
             >
               {!CITIES.some((c) => c.id === cityKey) && <option value={cityKey}>{cityKey}</option>}
               {CITIES.map((c) => (
@@ -687,8 +871,8 @@ export function SmartGame({
                 </option>
               ))}
             </select>
-            <label htmlFor="smart-name" className="mt-3 block font-bold text-[var(--dim)]">
-              {t.yourNameOptional}
+            <label htmlFor="smart-name" className="mt-4 block font-black text-[var(--dim)]">
+              👤 {t.yourNameOptional}
             </label>
             <input
               id="smart-name"
@@ -699,64 +883,78 @@ export function SmartGame({
                 saveSetting("player_name", e.target.value);
               }}
               placeholder={t.yourName}
-              className="mt-2 min-h-12 w-full rounded-2xl bg-[var(--bg-deep)] px-4 py-3 text-lg font-bold text-[var(--text)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              autoComplete="nickname"
+              className="mt-2 min-h-13 w-full rounded-2xl bg-[var(--bg-deep)] px-4 py-3 text-lg font-bold text-[var(--text)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
             />
+            <p className="mt-3 text-sm font-bold leading-relaxed text-[var(--dim)]">{t.sameCityNote}</p>
           </section>
 
           {dailyDoneScore !== null && (
-            <section className="rounded-3xl bg-[var(--panel)] p-4 text-center">
-              <p className="font-bold text-[var(--dim)]">{t.playedToday}</p>
-              <div className="font-display mt-1 text-4xl font-black" style={{ color: ACCENT }}>
+            <section className="flex items-center justify-between rounded-3xl bg-[var(--panel)] px-5 py-3.5">
+              <span className="font-black text-[var(--dim)]">✅ {t.playedToday}</span>
+              <span className="font-display text-3xl font-black" style={{ color: ACCENT }}>
                 {dailyDoneScore}
-                <span className="text-xl text-[var(--dim)]"> {t.points}</span>
-              </div>
+                <span className="text-base text-[var(--dim)]"> {t.points}</span>
+              </span>
             </section>
           )}
 
           <button
             type="button"
             onClick={() => void startSearch("public")}
-            className="font-display min-h-16 rounded-full text-2xl font-black text-[#2a1e00] active:scale-[0.98]"
-            style={{ background: ACCENT }}
+            className="font-display min-h-16 rounded-full text-2xl font-black text-[#2a1e00] shadow-[0_14px_30px_rgba(255,154,60,0.35)] transition-transform active:scale-[0.98]"
+            style={{ background: "linear-gradient(135deg,#ffc93c,#ff8a3c)" }}
           >
             ⚔️ {t.findOpponent}
             {mode === "daily" ? ` · ${t.daily}` : ""}
           </button>
-          <button
-            type="button"
-            onClick={() => void startSearch("challenge")}
-            className="font-display min-h-14 rounded-full bg-[var(--surface)] text-xl font-black text-[var(--surface-ink)] active:scale-[0.98]"
-          >
-            👥 {t.challengeFriend}
-          </button>
-          <p className="-mt-2 text-center text-sm text-[var(--dim)]">{t.challengeHint}</p>
+          <div className="-mt-1 grid grid-cols-1 gap-2">
+            <button
+              type="button"
+              onClick={() => void startSearch("challenge")}
+              className="font-display min-h-14 rounded-full bg-[var(--surface)] px-4 text-xl font-black text-[var(--surface-ink)] transition-transform active:scale-[0.98]"
+            >
+              👥 {t.challengeFriend}
+            </button>
+            <p className="text-center text-sm font-bold text-[var(--dim)]">{t.challengeHint}</p>
+          </div>
 
-          <section className="rounded-3xl bg-[var(--panel)] p-4">
-            <label htmlFor="challenge-code" className="font-bold text-[var(--dim)]">
-              {t.enterCode}
+          <section
+            className="rounded-[2rem] bg-[var(--panel)] p-4 shadow-lg"
+            style={initialCode ? { boxShadow: "inset 0 0 0 2px var(--accent)" } : undefined}
+          >
+            <label htmlFor="challenge-code" className="font-black text-[var(--dim)]">
+              🎟️ {t.enterCode}
             </label>
             <div className="mt-2 flex gap-2">
               <input
                 id="challenge-code"
                 value={codeInput}
                 {...FIELDS.joinChallenge.code}
-                onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+                onChange={(e) =>
+                  setCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void joinByCode();
+                }}
                 placeholder="ABC123"
                 dir="ltr"
-                className="font-display min-h-12 min-w-0 flex-1 rounded-2xl bg-[var(--bg-deep)] px-4 py-3 text-center text-xl font-black tracking-[0.3em] text-[var(--text)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                autoCapitalize="characters"
+                autoComplete="off"
+                className="font-display min-h-13 min-w-0 flex-1 rounded-2xl bg-[var(--bg-deep)] px-4 py-3 text-center text-xl font-black tracking-[0.3em] text-[var(--text)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
               />
               <button
                 type="button"
                 onClick={() => void joinByCode()}
                 disabled={codeInput.trim().length < 4}
-                className="font-display min-h-12 shrink-0 rounded-full px-5 text-lg font-black text-[#2a1e00] disabled:opacity-40"
+                className="font-display min-h-13 shrink-0 rounded-full px-5 text-lg font-black text-[#2a1e00] transition-transform active:scale-95 disabled:opacity-40"
                 style={{ background: ACCENT }}
               >
                 {t.joinChallenge}
               </button>
             </div>
             {joinError && (
-              <p className="mt-2 text-center font-bold text-[#ff8fab]" role="alert">{joinError}</p>
+              <p className="mt-2 text-center font-black text-[#ff8fab]" role="alert">{joinError}</p>
             )}
           </section>
 
@@ -766,51 +964,112 @@ export function SmartGame({
 
       {phase === "searching" && (
         <>
-          <section className="rounded-[2rem] bg-[var(--panel)] p-6 text-center">
-            <div className="animate-pulse text-6xl" aria-hidden>🔎</div>
-            <h2 className="font-display mt-3 text-2xl font-black">
-              {searchKind === "challenge" ? t.waitingFriend : t.searching}
+          <section className="rounded-[2rem] bg-[var(--panel)] p-6 text-center shadow-lg">
+            <div className="relative mx-auto h-28 w-28" aria-hidden>
+              <span className="radar-ring" />
+              <span className="radar-ring" style={{ animationDelay: "0.7s" }} />
+              <span className="radar-ring" style={{ animationDelay: "1.4s" }} />
+              <span className="absolute inset-0 m-auto flex h-16 w-16 items-center justify-center rounded-full bg-[var(--bg-deep)] text-4xl">
+                {searchError && !match ? "📡" : "🔎"}
+              </span>
+            </div>
+            <h2 className="font-display mt-4 text-3xl font-black leading-tight" role="status" aria-live="polite">
+              {searchError && !match
+                ? t.connectingServer
+                : searchKind === "challenge"
+                  ? t.waitingFriend
+                  : t.searching}
             </h2>
-            <p className="mt-2 leading-relaxed text-[var(--dim)]">
-              {searchError ? t.matchError : t.searchingHint}
+            <p className="mx-auto mt-2 max-w-md leading-relaxed text-[var(--dim)]">
+              {searchError
+                ? match
+                  ? t.reconnecting
+                  : t.connectingHint
+                : searchKind === "challenge"
+                  ? t.challengeHint
+                  : t.searchingHint}
             </p>
-            <p className="font-display mt-3 text-xl font-black" style={{ color: ACCENT }} dir="ltr">
-              {searchSecs}{t.secondsShort}
-            </p>
-            <p className="mt-1 font-bold text-[var(--dim)]">
-              {cityDisplay(cityKey, lang)}{name.trim() ? ` · ${name.trim()}` : ""}
-            </p>
+
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2 font-black">
+              <span className="rounded-full bg-[var(--bg-deep)] px-4 py-2">
+                📍 {cityDisplay(cityKey, lang)}
+                {name.trim() ? ` · ${name.trim()}` : ""}
+              </span>
+              <span
+                className="font-display rounded-full px-4 py-2 text-lg text-[#2a1e00]"
+                style={{ background: ACCENT }}
+                dir="ltr"
+                aria-label={`${searchSecs} ${t.secondsShort}`}
+              >
+                {searchSecs}
+                {t.secondsShort}
+              </span>
+              {match && !searchError && (
+                <span className="flex items-center gap-1.5 rounded-full bg-[var(--bg-deep)] px-4 py-2 text-[#2ee59d]">
+                  <span className="live-dot h-2.5 w-2.5 shrink-0 rounded-full bg-[#2ee59d]" aria-hidden />
+                  {t.youAreVisible}
+                </span>
+              )}
+            </div>
+
+            {match && (
+              <div className="mx-auto mt-4 grid max-w-md grid-cols-3 gap-2 text-sm font-black">
+                <div className="rounded-2xl bg-[var(--bg-deep)] px-2 py-2.5">
+                  <div className="font-display text-2xl" style={{ color: ACCENT }}>
+                    {match.playersOnline}
+                  </div>
+                  <div className="leading-tight text-[var(--dim)]">{t.playersOnlineNow}</div>
+                </div>
+                <div className="rounded-2xl bg-[var(--bg-deep)] px-2 py-2.5">
+                  <div className="font-display text-2xl" style={{ color: ACCENT }}>
+                    {match.searchingCount}
+                  </div>
+                  <div className="leading-tight text-[var(--dim)]">{t.searchingNow}</div>
+                </div>
+                <div className="rounded-2xl bg-[var(--bg-deep)] px-2 py-2.5">
+                  <div className="font-display text-2xl" style={{ color: ACCENT }}>
+                    {match.queuePosition > 0 ? `#${match.queuePosition}` : "—"}
+                  </div>
+                  <div className="leading-tight text-[var(--dim)]">{t.queuePosition}</div>
+                </div>
+              </div>
+            )}
           </section>
 
           {match?.code && (
-            <section className="rounded-[2rem] bg-gradient-to-br from-[#ffc93c] to-[#ff8a3c] p-5 text-center text-[#2a1e00]">
-              <p className="font-black">{t.yourChallengeCode}</p>
-              <div className="font-display mt-1 text-5xl font-black tracking-[0.25em]" dir="ltr">
+            <section className="rounded-[2rem] bg-gradient-to-br from-[#ffc93c] to-[#ff8a3c] p-5 text-center text-[#2a1e00] shadow-lg">
+              <p className="font-black">
+                {searchKind === "challenge" ? t.yourChallengeCode : t.inviteWhileSearching}
+              </p>
+              <div
+                className="font-display mt-1 text-5xl font-black tracking-[0.22em]"
+                dir="ltr"
+                aria-label={`${t.yourChallengeCode}: ${match.code.split("").join(" ")}`}
+              >
                 {match.code}
               </div>
-              <p className="mt-2 font-bold">{t.challengeHint}</p>
+              <p className="mt-2 font-bold">{t.codeHint}</p>
             </section>
           )}
-          {match?.code && <ShareButtons t={t} text={challengeShareText} />}
+          {match?.code && <ShareButtons t={t} text={challengeShareText} label={t.shareInvite} />}
 
           {showTraining && (
-            <section className="rounded-3xl bg-[var(--panel)] p-4 text-center">
-              <p className="font-bold text-[var(--dim)]">{searchError ? t.matchError : t.trainingNote}</p>
+            <section className="rounded-[2rem] bg-[var(--panel)] p-4 text-center shadow-lg">
+              <p className="font-black">{searchError ? t.matchError : t.trainingNote}</p>
+              <p className="mt-1 text-sm font-bold text-[var(--dim)]">{t.trainingKeepsCity}</p>
               <div className="mt-3 flex gap-2">
-                {!searchError && (
-                  <button
-                    type="button"
-                    onClick={() => setTrainingDismissedAt(Date.now())}
-                    className="font-display min-h-13 flex-1 rounded-full px-3 py-3 text-lg font-black text-[#2a1e00]"
-                    style={{ background: ACCENT }}
-                  >
-                    {t.keepWaiting}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setTrainingDismissedAt(Date.now())}
+                  className="font-display min-h-13 flex-1 rounded-full px-3 py-3 text-lg font-black text-[#2a1e00] transition-transform active:scale-[0.98]"
+                  style={{ background: ACCENT }}
+                >
+                  🔎 {t.keepWaiting}
+                </button>
                 <button
                   type="button"
                   onClick={startTraining}
-                  className="font-display min-h-13 flex-1 rounded-full bg-[var(--surface)] px-3 py-3 text-lg font-black text-[var(--surface-ink)]"
+                  className="font-display min-h-13 flex-1 rounded-full bg-[var(--surface)] px-3 py-3 text-lg font-black text-[var(--surface-ink)] transition-transform active:scale-[0.98]"
                 >
                   🤖 {t.playTraining}
                 </button>
@@ -821,7 +1080,7 @@ export function SmartGame({
           <button
             type="button"
             onClick={cancelSearch}
-            className="font-display min-h-13 rounded-full bg-[var(--panel)] px-3 py-3 text-lg font-black"
+            className="font-display min-h-13 rounded-full bg-[var(--panel)] px-3 py-3 text-lg font-black transition-transform active:scale-[0.98]"
           >
             {t.cancelSearch}
           </button>
@@ -829,26 +1088,66 @@ export function SmartGame({
       )}
 
       {phase === "live" && elapsed < 0 && (
-        <section className="rounded-[2rem] bg-[var(--panel)] p-6 text-center">
+        <section className="rounded-[2rem] bg-[var(--panel)] p-6 text-center shadow-lg">
           <div className="text-6xl" aria-hidden>⚔️</div>
           <h2 className="font-display mt-3 text-3xl font-black">{t.opponentFound}</h2>
-          <p className="font-display mt-2 text-2xl font-extrabold">
-            {cityDisplay(cityKey, lang)} {t.vs} {cityDisplay(oppCity, lang)}
-          </p>
-          <p className="mt-1 font-bold text-[var(--dim)]">{oppLabel}</p>
-          <div className="font-display mt-4 text-7xl font-black" style={{ color: ACCENT }} aria-live="polite">
+          <div className="mt-5 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+            <div className="rounded-3xl bg-[var(--bg-deep)] px-3 py-4">
+              <div className="text-3xl" aria-hidden>📍</div>
+              <div className="font-display mt-1 truncate text-2xl font-black" style={{ color: ACCENT }}>
+                {cityDisplay(cityKey, lang)}
+              </div>
+              <div className="truncate text-sm font-bold text-[var(--dim)]">
+                {name.trim() || t.yourCity}
+              </div>
+            </div>
+            <div className="font-display rounded-full bg-[#ff5a5f] px-3.5 py-2 text-lg font-black text-white">
+              {t.vs}
+            </div>
+            <div className="rounded-3xl bg-[var(--bg-deep)] px-3 py-4">
+              <div className="text-3xl" aria-hidden>📍</div>
+              <div className="font-display mt-1 truncate text-2xl font-black text-[#ff8fab]">
+                {cityDisplay(oppCity, lang)}
+              </div>
+              <div className="truncate text-sm font-bold text-[var(--dim)]">{oppLabel}</div>
+            </div>
+          </div>
+          <div
+            className="font-display score-in mt-5 text-8xl font-black leading-none"
+            style={{ color: ACCENT }}
+            aria-live="polite"
+            aria-label={`${t.getReady} ${Math.max(1, Math.ceil(-elapsed / 1000))}`}
+          >
             {Math.max(1, Math.ceil(-elapsed / 1000))}
           </div>
-          <p className="mt-2 font-bold text-[var(--dim)]">{t.getReady}</p>
+          <p className="mt-2 font-black text-[var(--dim)]">{t.getReady}</p>
         </section>
       )}
 
       {phase === "live" && elapsed >= 0 && elapsed < TOTAL_MS && liveQuestion && (
         <>
           {raceBars}
-          <div className="flex items-center justify-between font-bold text-[var(--dim)]">
-            <span>
+          <div className="flex items-center justify-between gap-2 font-bold text-[var(--dim)]">
+            <span className="flex items-center gap-2">
               {t.question} {liveIndex + 1} {t.of} 5
+              <span className="flex gap-1" aria-hidden>
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <span
+                    key={i}
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{
+                      background:
+                        i < liveIndex
+                          ? (match?.myAnswers[i] ?? 0) > 0
+                            ? "#00b8a9"
+                            : "#ff5a5f"
+                          : i === liveIndex
+                            ? ACCENT
+                            : "var(--border)",
+                    }}
+                  />
+                ))}
+              </span>
             </span>
             <span
               className="font-display text-2xl font-black"
@@ -917,9 +1216,18 @@ export function SmartGame({
       {(phase === "botPlaying" || phase === "botReveal") && botQuestion && (
         <>
           {raceBars}
-          <div className="flex items-center justify-between font-bold text-[var(--dim)]">
-            <span>
+          <div className="flex items-center justify-between gap-2 font-bold text-[var(--dim)]">
+            <span className="flex items-center gap-2">
               {t.question} {botIndex + 1} {t.of} 5
+              <span className="flex gap-1" aria-hidden>
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <span
+                    key={i}
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{ background: i <= botIndex ? ACCENT : "var(--border)" }}
+                  />
+                ))}
+              </span>
             </span>
             <span
               className="font-display text-2xl font-black"
@@ -1007,12 +1315,19 @@ export function SmartGame({
             </button>
             <button
               type="button"
-              onClick={onBack}
+              onClick={handleBack}
               className="font-display min-h-13 flex-1 rounded-full bg-[var(--panel)] px-3 py-3 text-lg font-black"
             >
               {t.back}
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => void startSearch("challenge", "free")}
+            className="font-display min-h-13 rounded-full bg-[var(--surface)] px-3 py-3 text-lg font-black text-[var(--surface-ink)] transition-transform active:scale-[0.98]"
+          >
+            👥 {t.challengeFriend}
+          </button>
           {mode === "daily" && <p className="text-center text-sm text-[var(--dim)]">{t.newDayTomorrow}</p>}
           <CityLeaderboard lang={lang} t={t} cityKey={cityKey} today={today} />
         </>

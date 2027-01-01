@@ -3,7 +3,7 @@
 // the server only stores submitted scores for the by-city leaderboard.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, asc, desc, eq, isNull, lt, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, ne, or } from "drizzle-orm";
 import * as schema from "./schema";
 
 const scoreRow = z.object({
@@ -29,6 +29,9 @@ const cityRow = z.object({
 
 const matchJoinRequest = z.object({
   token: z.string().min(8).max(80),
+  // Persistent identity for distinct-player stats (token itself is per-tab,
+  // so two tabs of one browser can still match each other).
+  statsToken: z.string().min(8).max(80).optional(),
   city: z.string().trim().min(1).max(60),
   name: z.string().trim().max(24).optional(),
   mode: z.enum(["daily", "free"]).default("free"),
@@ -52,6 +55,10 @@ const matchStateResponse = z.object({
   myScore: z.number(),
   myAnswers: z.array(z.number().nullable()),
   awarded: z.boolean(),
+  // Live presence hints for the searching screen.
+  playersOnline: z.number(),
+  searchingCount: z.number(),
+  queuePosition: z.number(),
 });
 
 // Synchronized rounds: 10s to answer + 3.5s reveal, 5 questions.
@@ -59,7 +66,14 @@ const ANSWER_MS = 10_000;
 const ROUND_MS = 13_500;
 const TOTAL_MS = ROUND_MS * 5;
 const COUNTDOWN_MS = 3_500;
-const WAITING_TTL_MS = 3 * 60_000;
+// A waiting entry stays matchable only while its owner keeps polling
+// (lastSeen), not for a fixed window after creation: an actively searching
+// player never expires, a closed tab drops out of the queue quickly.
+// Challenge rooms get longer because the creator may switch apps to share
+// the code while the page is backgrounded.
+const PUBLIC_FRESH_MS = 45_000;
+const CHALLENGE_FRESH_MS = 3 * 60_000;
+const ONLINE_FRESH_MS = 45_000;
 
 
 export const Actions = {
@@ -236,36 +250,39 @@ export const Actions = {
 
   findMatch: defineAction({
     description:
-      "Queues the player for a real «أذكى مدينة» opponent and pairs them with a waiting player from another city when one is available.",
+      "Queues the player for a real «أذكى مدينة» opponent and pairs them immediately with any waiting player, whatever their city.",
     request: matchJoinRequest,
     response: matchStateResponse,
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
       const now = Date.now();
       await cleanupMatches(ctx, now);
       const mine = await activeMatchFor(ctx, args.token, now);
-      if (mine) return stateFor(ctx, mine, args.token);
-      // Prefer a waiting player from a different city, oldest first.
-      for (let attempt = 0; attempt < 4; attempt++) {
-        const waiting = await db
-          .select()
-          .from(schema.matches)
-          .where(
-            and(
-              eq(schema.matches.status, "waiting"),
-              eq(schema.matches.kind, "public"),
-              ne(schema.matches.p1Token, args.token),
-            ),
-          )
-          .orderBy(asc(schema.matches.id))
-          .limit(10);
-        const pick = waiting.find((w) => w.p1City !== args.city) ?? waiting[0];
-        if (!pick) break;
-        const joined = await joinMatch(ctx, pick.id, args, now);
-        if (joined) return stateFor(ctx, joined, args.token);
+      if (mine && mine.status === "playing") {
+        await touchPlayer(ctx, mine, args.token, now);
+        return await stateFor(ctx, (await loadMatch(ctx, mine.id)) ?? mine, args.token);
       }
+      if (mine && mine.status === "waiting") {
+        // The player already has a waiting room (an earlier search, a
+        // challenge room, or a race that created two queue entries). Never
+        // just hand it back: refresh it into the public queue, then merge
+        // with any other waiting player so two searchers can never sit in
+        // separate rooms invisible to each other. The client re-calls
+        // findMatch while searching, so this also heals past races.
+        const refreshed = await refreshWaiting(ctx, mine, args, "public", now);
+        if (!refreshed) return await stateFor(ctx, mine, args.token);
+        if (refreshed.status === "playing") return await stateFor(ctx, refreshed, args.token);
+        await cancelOwnWaitingExcept(ctx, args.token, refreshed.id);
+        const joined = await joinWaitingOpponent(ctx, args, now);
+        if (joined) {
+          await cancelWaiting(ctx, refreshed.id);
+          return await stateFor(ctx, joined, args.token);
+        }
+        return await stateFor(ctx, (await loadMatch(ctx, refreshed.id)) ?? refreshed, args.token);
+      }
+      const joined = await joinWaitingOpponent(ctx, args, now);
+      if (joined) return await stateFor(ctx, joined, args.token);
       const created = await createMatch(ctx, args, "public", now);
-      return stateFor(ctx, created, args.token);
+      return await stateFor(ctx, created, args.token);
     },
   }),
 
@@ -278,9 +295,19 @@ export const Actions = {
       const now = Date.now();
       await cleanupMatches(ctx, now);
       const mine = await activeMatchFor(ctx, args.token, now);
-      if (mine && mine.status === "waiting") return stateFor(ctx, mine, args.token);
+      if (mine && mine.status === "playing") return await stateFor(ctx, mine, args.token);
+      if (mine && mine.status === "waiting") {
+        // Switching intent: the existing waiting room becomes the private
+        // challenge room (leaving the public queue), keeping its code.
+        const refreshed = await refreshWaiting(ctx, mine, args, "challenge", now);
+        if (refreshed) {
+          await cancelOwnWaitingExcept(ctx, args.token, refreshed.id);
+          return await stateFor(ctx, refreshed, args.token);
+        }
+        return await stateFor(ctx, mine, args.token);
+      }
       const created = await createMatch(ctx, args, "challenge", now);
-      return stateFor(ctx, created, args.token);
+      return await stateFor(ctx, created, args.token);
     },
   }),
 
@@ -311,9 +338,33 @@ export const Actions = {
       if (match.status !== "waiting" || match.p2Token) {
         return { ...emptyState(now), error: "full" as const };
       }
+      const mine = await activeMatchFor(ctx, args.token, now);
+      if (mine && mine.status === "playing") {
+        return { ...emptyState(now), error: "full" as const };
+      }
       const joined = await joinMatch(ctx, match.id, args, now);
       if (!joined) return { ...emptyState(now), error: "full" as const };
+      // Leave no ghost queue entry behind for the joiner.
+      if (mine && mine.status === "waiting") await cancelWaiting(ctx, mine.id);
+      await cancelOwnWaitingExcept(ctx, args.token, joined.id);
       return { ...(await stateFor(ctx, joined, args.token)), error: null };
+    },
+  }),
+
+  matchmakingStatus: defineAction({
+    description:
+      "Returns how many «أذكى مدينة» players are online and searching right now, for the lobby hint.",
+    request: z.object({}),
+    response: z.object({
+      playersOnline: z.number(),
+      searchingCount: z.number(),
+      serverNow: z.number(),
+    }),
+    async handler(ctx) {
+      const now = Date.now();
+      await cleanupMatches(ctx, now);
+      const presence = await presenceCounts(ctx, now);
+      return { ...presence, serverNow: now };
     },
   }),
 
@@ -337,7 +388,7 @@ export const Actions = {
       const fresh = (await loadMatch(ctx, args.matchId)) ?? match;
       await maybeFinalize(ctx, fresh, now);
       const final = (await loadMatch(ctx, args.matchId)) ?? fresh;
-      return stateFor(ctx, final, args.token);
+      return await stateFor(ctx, final, args.token);
     },
   }),
 
@@ -388,7 +439,7 @@ export const Actions = {
       await maybeFinalize(ctx, fresh, now);
       const final = (await loadMatch(ctx, args.matchId)) ?? fresh;
       ctx.invalidateQueries();
-      return stateFor(ctx, final, args.token);
+      return await stateFor(ctx, final, args.token);
     },
   }),
 
@@ -454,15 +505,59 @@ function emptyState(now: number): z.infer<typeof matchStateResponse> {
     myScore: 0,
     myAnswers: [null, null, null, null, null],
     awarded: false,
+    playersOnline: 0,
+    searchingCount: 0,
+    queuePosition: 0,
   };
 }
 
-function stateFor(
-  _ctx: Ctx,
+function isFreshWaiting(match: MatchRow, now: number): boolean {
+  if (match.status !== "waiting") return false;
+  const freshMs = match.kind === "public" ? PUBLIC_FRESH_MS : CHALLENGE_FRESH_MS;
+  return now - match.p1LastSeen <= freshMs;
+}
+
+/** Live presence: distinct recently-seen players + fresh public searchers. */
+async function presenceCounts(
+  ctx: Ctx,
+  now: number,
+  forMatch?: MatchRow,
+): Promise<{ playersOnline: number; searchingCount: number; queuePosition: number }> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.matches)
+    .where(or(eq(schema.matches.status, "waiting"), eq(schema.matches.status, "playing")))
+    .orderBy(asc(schema.matches.id));
+  const online = new Set<string>();
+  let searchingCount = 0;
+  let queuePosition = 0;
+  for (const row of rows) {
+    if (row.status === "waiting" && isFreshWaiting(row, now)) {
+      online.add(row.p1Token);
+      if (row.kind === "public") {
+        searchingCount += 1;
+        if (forMatch && row.id <= forMatch.id) queuePosition += 1;
+      }
+    }
+    if (row.status === "playing") {
+      if (now - row.p1LastSeen <= ONLINE_FRESH_MS) online.add(row.p1Token);
+      if (row.p2Token && now - row.p2LastSeen <= ONLINE_FRESH_MS) online.add(row.p2Token);
+    }
+  }
+  if (!forMatch || forMatch.status !== "waiting" || forMatch.kind !== "public") {
+    queuePosition = 0;
+  }
+  return { playersOnline: online.size, searchingCount, queuePosition };
+}
+
+async function stateFor(
+  ctx: Ctx,
   match: MatchRow,
   token: string,
-): z.infer<typeof matchStateResponse> {
+): Promise<z.infer<typeof matchStateResponse>> {
   const isP1 = match.p1Token === token;
+  const presence = await presenceCounts(ctx, Date.now(), match);
   return {
     matchId: match.id,
     // Invite code only for the room creator, never the opponent/guests.
@@ -481,6 +576,7 @@ function stateFor(
     myScore: isP1 ? match.p1Score : match.p2Score,
     myAnswers: parseAnswers(isP1 ? match.p1Answers : match.p2Answers),
     awarded: match.awarded === 1,
+    ...presence,
   };
 }
 
@@ -490,17 +586,43 @@ async function loadMatch(ctx: Ctx, id: number): Promise<MatchRow | null> {
   return rows[0] ?? null;
 }
 
+/** Expire waiting rooms whose owner stopped polling (closed tab, lost net). */
 async function cleanupMatches(ctx: Ctx, now: number): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const waiting = await db
+    .select()
+    .from(schema.matches)
+    .where(eq(schema.matches.status, "waiting"));
+  for (const row of waiting) {
+    if (!isFreshWaiting(row, now)) await cancelWaiting(ctx, row.id);
+  }
+}
+
+async function cancelWaiting(ctx: Ctx, matchId: number): Promise<void> {
   const db = ctx.db<typeof schema>();
   await db
     .update(schema.matches)
     .set({ status: "cancelled", updatedAt: new Date() })
+    .where(and(eq(schema.matches.id, matchId), eq(schema.matches.status, "waiting")));
+  ctx.invalidateQueries();
+}
+
+/** Drop duplicate waiting rooms for one player (past races / stale intents). */
+async function cancelOwnWaitingExcept(
+  ctx: Ctx,
+  token: string,
+  exceptId: number,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.matches)
     .where(
-      and(
-        eq(schema.matches.status, "waiting"),
-        lt(schema.matches.createdAt, new Date(now - WAITING_TTL_MS)),
-      ),
+      and(eq(schema.matches.status, "waiting"), eq(schema.matches.p1Token, token)),
     );
+  for (const row of rows) {
+    if (row.id !== exceptId) await cancelWaiting(ctx, row.id);
+  }
 }
 
 async function activeMatchFor(ctx: Ctx, token: string, now: number): Promise<MatchRow | null> {
@@ -514,15 +636,93 @@ async function activeMatchFor(ctx: Ctx, token: string, now: number): Promise<Mat
         or(eq(schema.matches.status, "waiting"), eq(schema.matches.status, "playing")),
       ),
     )
-    .orderBy(desc(schema.matches.id))
-    .limit(1);
-  const match = rows[0];
+    .orderBy(desc(schema.matches.id));
+  // Prefer a live match, then the newest fresh waiting room.
+  const playing = rows.find((r) => r.status === "playing");
+  const match = playing ?? rows.find((r) => isFreshWaiting(r, now)) ?? rows[0];
   if (!match) return null;
+  if (match.status === "waiting" && !isFreshWaiting(match, now)) {
+    await cancelWaiting(ctx, match.id);
+    return null;
+  }
   if (match.status === "playing" && match.startedAt && now > match.startedAt + TOTAL_MS + 30_000) {
     await maybeFinalize(ctx, match, now);
     return null;
   }
   return match;
+}
+
+/**
+ * Re-purpose the player's waiting room for the newly chosen intent
+ * (public queue <-> private challenge), refreshing city/name/mode/seed and
+ * the freshness heartbeat. Returns the freshest row (may now be playing if
+ * an opponent joined in the meantime).
+ */
+async function refreshWaiting(
+  ctx: Ctx,
+  match: MatchRow,
+  args: JoinArgs,
+  kind: "public" | "challenge",
+  now: number,
+): Promise<MatchRow | null> {
+  const db = ctx.db<typeof schema>();
+  const seed =
+    args.mode === "daily"
+      ? `smart:${args.dateKey}`
+      : match.mode === "free"
+        ? match.seed
+        : `smart-free:${now}:${Math.random()}`;
+  const [updated] = await db
+    .update(schema.matches)
+    .set({
+      kind,
+      mode: args.mode,
+      seed,
+      dateKey: args.dateKey,
+      p1StatsToken: args.statsToken ?? match.p1StatsToken,
+      p1City: args.city,
+      p1Name: args.name && args.name.length > 0 ? args.name : null,
+      p1LastSeen: now,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(schema.matches.id, match.id), eq(schema.matches.status, "waiting")))
+    .returning();
+  if (updated) {
+    ctx.invalidateQueries();
+    return updated;
+  }
+  return loadMatch(ctx, match.id);
+}
+
+/**
+ * Join the oldest fresh public waiter, whatever their city. Retries past
+ * entries another player grabbed first. Null when nobody is waiting.
+ */
+async function joinWaitingOpponent(
+  ctx: Ctx,
+  args: JoinArgs,
+  now: number,
+): Promise<MatchRow | null> {
+  const db = ctx.db<typeof schema>();
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const waiting = await db
+      .select()
+      .from(schema.matches)
+      .where(
+        and(
+          eq(schema.matches.status, "waiting"),
+          eq(schema.matches.kind, "public"),
+          ne(schema.matches.p1Token, args.token),
+        ),
+      )
+      .orderBy(asc(schema.matches.id))
+      .limit(12);
+    const pick = waiting.find((w) => isFreshWaiting(w, now));
+    if (!pick) return null;
+    const joined = await joinMatch(ctx, pick.id, args, now);
+    if (joined) return joined;
+  }
+  return null;
 }
 
 function makeCode(): string {
@@ -552,6 +752,7 @@ async function createMatch(
           seed,
           dateKey: args.dateKey,
           p1Token: args.token,
+          p1StatsToken: args.statsToken ?? null,
           p1City: args.city,
           p1Name: args.name && args.name.length > 0 ? args.name : null,
           p1LastSeen: now,
@@ -579,6 +780,7 @@ async function joinMatch(
     .update(schema.matches)
     .set({
       p2Token: args.token,
+      p2StatsToken: args.statsToken ?? null,
       p2City: args.city,
       p2Name: args.name && args.name.length > 0 ? args.name : null,
       p2LastSeen: now,
@@ -630,7 +832,7 @@ async function maybeFinalize(ctx: Ctx, match: MatchRow, now: number): Promise<vo
     points: match.p1Score,
     correct: correct1,
     won: match.p1Score > match.p2Score,
-    token: match.p1Token,
+    token: match.p1StatsToken ?? match.p1Token,
   });
   await awardCity(ctx, {
     city: match.p2City,
@@ -638,7 +840,7 @@ async function maybeFinalize(ctx: Ctx, match: MatchRow, now: number): Promise<vo
     points: match.p2Score,
     correct: correct2,
     won: match.p2Score > match.p1Score,
-    token: match.p2Token,
+    token: match.p2StatsToken ?? match.p2Token,
   });
   ctx.invalidateQueries();
 }

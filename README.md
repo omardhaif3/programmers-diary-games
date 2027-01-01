@@ -25,9 +25,11 @@
 
 ```
 index.html + assets/   واجهة اللعبة الجاهزة (Static)
-config.js              رابط خادم المباريات (يُملأ بعد نشر الـWorker)
-worker/                خادم المباريات المجاني على Cloudflare Workers (لـGitHub Pages)
-api/actions.js         خادم المباريات ولوحات الصدارة (Vercel Serverless Function)
+config.js              رابط خادم المباريات (Render حالياً)
+server.js              خادم Render: الموقع الثابت + POST /actions في خدمة واحدة
+render.yaml            إعداد خدمة Render المجانية (Blueprint)
+worker/                خادم مباريات بديل على Cloudflare Workers
+api/actions.js         منطق المباريات ولوحات الصدارة (Render/Vercel)
 vercel.json            توجيه /actions إلى الـAPI + ترويسات التخزين المؤقت
 src/                   كود المصدر الكامل (الواجهة + الخادم) للتطوير لاحقاً
 .env.example           متغيرات قاعدة البيانات الاختيارية
@@ -70,7 +72,25 @@ git push -u origin main
    (أو ضع `UPSTASH_REDIS_REST_URL` و`UPSTASH_REDIS_REST_TOKEN` يدوياً في Settings ← Environment Variables).
 3. أعد النشر (**Deployments ← Redeploy**) وستصبح المطابقة ولوحات الصدارة دائمة ومشتركة بين كل اللاعبين.
 
-## اللعب الحقيقي على GitHub Pages — خادم Cloudflare مجاني
+## اللعب الحقيقي على GitHub Pages — خادم Render مجاني (الحالي)
+
+GitHub Pages يستضيف الصفحات فقط، فالمطابقة الحقيقية تعمل على خدمة Render
+مجانية واحدة (`server.js` + `api/actions.js`، بذاكرة داخلية وقفل يمنع سباق
+إنشاء غرفتين)، و`config.js` يوجّه الموقع إليها:
+`https://programmers-diary-games-api.onrender.com` — مع CORS مضبوط على
+`https://omardhaif3.github.io` (متغير `ALLOWED_ORIGINS`).
+
+- النشر: اربط المستودع بخدمة Render Web Service (Node، خطة Free)،
+  Build Command فارغ/‏`echo`، وStart Command: ‏`node server.js`
+  (أو استخدم `render.yaml` كـBlueprint).
+- ملاحظة: الخدمة المجانية تنام بعد خمول؛ أول بحث قد يستغرق حتى دقيقة
+  ليستيقظ الخادم، والواجهة تعيد الاتصال تلقائياً وتعرض ذلك بوضوح.
+- المطابقة: أول لاعب يبحث يقابل أول لاعب منتظر فوراً مهما كانت مدينتهما
+  (حتى نفس المدينة)، وغرف الانتظار التي توقف صاحبها عن الاستطلاع تنتهي
+  تلقائياً، وإعادة البحث تدمج أي غرف عالقة بدل أن يبقى لاعبان لا يرى
+  أحدهما الآخر.
+
+## بديل: خادم Cloudflare Worker مجاني
 
 GitHub Pages يستضيف الصفحات فقط، فالمطابقة الحقيقية وتحدي الصديق ولوحات
 الصدارة تحتاج خادماً. الحل المجاني الجاهز في مجلد `worker/`:
@@ -79,8 +99,7 @@ Cloudflare Worker + Durable Object واحد (ضمن الخطة المجانية�
 
 1. انشر الـWorker: `cd worker && npm install && npx wrangler login && npx wrangler deploy`
    (أو من لوحة Cloudflare — التفاصيل في `worker/README.md`).
-2. ضع رابط الـWorker في `config.js` في جذر المشروع:
-   `window.__GAMES_API_BASE__ = "https://madinatak-azka-api.<حسابك>.workers.dev";`
+2. ضع رابط الـWorker في `config.js` بدل رابط Render.
 3. ادفع إلى GitHub — وسيعمل اللعب الحقيقي على الموقع المنشور.
 
 ## ملاحظات

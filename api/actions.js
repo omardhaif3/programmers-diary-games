@@ -1,19 +1,35 @@
-// «ألعاب يوميات مبرمج» — Vercel Serverless API
+// «مدينتك أذكى؟» — match server (Render Node service / Vercel Serverless)
 // Implements the same action protocol the web client uses:
 //   POST /actions  { "action": "findMatch", "args": { ... } }  ->  { "data": ... }
-// (vercel.json rewrites /actions to this function.)
+// (vercel.json rewrites /actions to this function; server.js mounts it on Render.)
 //
 // Storage: Upstash Redis / Vercel KV over REST when env vars are present
 // (UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN, or the KV_REST_API_*
 // pair Vercel injects). Without them it falls back to in-memory storage,
-// which works for a single warm instance (fine for trying it out; connect
-// Upstash/KV for real multiplayer + persistent leaderboards).
+// which is correct for a single warm instance (the Render free service):
+// matchmaking mutations are serialized through an in-process lock so two
+// simultaneous searches can never create two invisible queue entries.
+//
+// Matchmaking invariants (the fix for "we both searched and never saw
+// each other"):
+//  - A waiting room is matchable only while its owner keeps polling
+//    (lastSeen freshness), so closed tabs expire out of the queue and an
+//    actively searching player never expires.
+//  - findMatch never just hands back an existing waiting room: it refreshes
+//    it into the public queue and merges with any other waiting player.
+//    The client re-calls findMatch while searching, so even a past race
+//    (two queue entries) heals within seconds.
+//  - Pairing is oldest-first regardless of city (same-city rivals pair too).
+//  - Switching between public search and challenge room re-purposes the
+//    same waiting room instead of leaving a stale entry behind.
 
 const ANSWER_MS = 10_000;
 const ROUND_MS = 13_500;
 const TOTAL_MS = ROUND_MS * 5;
 const COUNTDOWN_MS = 3_500;
-const WAITING_TTL_MS = 3 * 60_000;
+const PUBLIC_FRESH_MS = 45_000;
+const CHALLENGE_FRESH_MS = 3 * 60_000;
+const ONLINE_FRESH_MS = 45_000;
 
 // ---------- storage layer ----------
 const REDIS_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
@@ -85,10 +101,27 @@ const store = {
       mem.set(k, [...s]);
     }
   },
+  async smembers(k) {
+    return useRedis ? redis(["SMEMBERS", k]) : memGet(k) || [];
+  },
   async scard(k) {
     return useRedis ? redis(["SCARD", k]) : (memGet(k) || []).length;
   },
 };
+
+// Serialize matchmaking mutations within this process. With the in-memory
+// store (Render single instance) this makes queue operations atomic; with
+// Redis it still prevents same-instance races, and the merge-on-refind
+// logic heals any cross-instance race.
+let lockChain = Promise.resolve();
+function serialized(fn) {
+  const run = lockChain.then(fn, fn);
+  lockChain = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
 
 // ---------- helpers ----------
 const now = () => Date.now();
@@ -106,8 +139,62 @@ async function loadMatch(id) {
 async function saveMatch(m) {
   await store.set(`gp:match:${m.id}`, JSON.stringify(m));
   await store.set(`gp:code:${m.code}`, String(m.id));
+  await store.sadd("gp:matches", String(m.id));
 }
-function stateFor(m, token) {
+async function allMatches() {
+  if (!useRedis) {
+    const out = [];
+    for (const [k, v] of mem.entries()) {
+      if (k.startsWith("gp:match:")) {
+        try {
+          out.push(JSON.parse(v));
+        } catch {
+          /* ignore corrupt entry */
+        }
+      }
+    }
+    return out.sort((a, b) => a.id - b.id);
+  }
+  const ids = await store.smembers("gp:matches");
+  const out = [];
+  for (const id of ids) {
+    const m = await loadMatch(id);
+    if (m) out.push(m);
+  }
+  return out.sort((a, b) => a.id - b.id);
+}
+
+function isFreshWaiting(m, at = now()) {
+  if (!m || m.status !== "waiting") return false;
+  const freshMs = m.kind === "public" ? PUBLIC_FRESH_MS : CHALLENGE_FRESH_MS;
+  return at - m.p1.lastSeen <= freshMs;
+}
+
+async function presenceCounts(forMatch) {
+  const at = now();
+  const online = new Set();
+  let searchingCount = 0;
+  let queuePosition = 0;
+  for (const m of await allMatches()) {
+    if (m.status === "waiting" && isFreshWaiting(m, at)) {
+      online.add(m.p1.token);
+      if (m.kind === "public") {
+        searchingCount += 1;
+        if (forMatch && m.id <= forMatch.id) queuePosition += 1;
+      }
+    }
+    if (m.status === "playing") {
+      if (at - m.p1.lastSeen <= ONLINE_FRESH_MS) online.add(m.p1.token);
+      if (m.p2 && at - m.p2.lastSeen <= ONLINE_FRESH_MS) online.add(m.p2.token);
+    }
+  }
+  if (!forMatch || forMatch.status !== "waiting" || forMatch.kind !== "public") {
+    queuePosition = 0;
+  }
+  return { playersOnline: online.size, searchingCount, queuePosition };
+}
+
+async function stateFor(m, token) {
   const isP1 = m.p1.token === token;
   const me = isP1 ? m.p1 : m.p2 || { answers: emptyAnswers(), score: 0 };
   const opp = isP1 ? m.p2 : m.p1;
@@ -129,6 +216,7 @@ function stateFor(m, token) {
     myScore: me.score,
     myAnswers: me.answers,
     awarded: Boolean(m.awarded),
+    ...(await presenceCounts(m)),
   };
 }
 const emptyState = () => ({
@@ -136,6 +224,7 @@ const emptyState = () => ({
   startedAt: null, serverNow: now(), opponentCity: null, opponentName: null,
   opponentScore: 0, opponentAnswers: emptyAnswers(), opponentLastSeen: 0,
   myScore: 0, myAnswers: emptyAnswers(), awarded: false,
+  playersOnline: 0, searchingCount: 0, queuePosition: 0,
 });
 
 async function awardCity({ city, dateKey, points, correct, won, token }) {
@@ -182,11 +271,13 @@ async function maybeFinalize(m) {
   const correct = (p) => p.answers.filter((a) => (a ?? 0) > 0).length;
   await awardCity({
     city: m.p1.city, dateKey: m.dateKey, points: m.p1.score,
-    correct: correct(m.p1), won: m.p1.score > m.p2.score, token: m.p1.token,
+    correct: correct(m.p1), won: m.p1.score > m.p2.score,
+    token: m.p1.statsToken || m.p1.token,
   });
   await awardCity({
     city: m.p2.city, dateKey: m.dateKey, points: m.p2.score,
-    correct: correct(m.p2), won: m.p2.score > m.p1.score, token: m.p2.token,
+    correct: correct(m.p2), won: m.p2.score > m.p1.score,
+    token: m.p2.statsToken || m.p2.token,
   });
   return m;
 }
@@ -205,7 +296,8 @@ async function createMatch(args, kind) {
     startedAt: null,
     awarded: false,
     p1: {
-      token: args.token, city: args.city, name: args.name || null,
+      token: args.token, statsToken: args.statsToken || null,
+      city: args.city, name: args.name || null,
       answers: emptyAnswers(), score: 0, lastSeen: now(),
     },
     p2: null,
@@ -218,7 +310,8 @@ async function createMatch(args, kind) {
 
 async function joinMatch(m, args) {
   m.p2 = {
-    token: args.token, city: args.city, name: args.name || null,
+    token: args.token, statsToken: args.statsToken || null,
+    city: args.city, name: args.name || null,
     answers: emptyAnswers(), score: 0, lastSeen: now(),
   };
   m.status = "playing";
@@ -229,15 +322,46 @@ async function joinMatch(m, args) {
   return m;
 }
 
+async function cancelWaiting(m) {
+  if (m.status !== "waiting") return;
+  m.status = "cancelled";
+  await saveMatch(m);
+  await store.lrem("gp:queue", String(m.id));
+}
+
+/** Expire waiting rooms whose owner stopped polling (closed tab, lost net). */
+async function cleanupMatches() {
+  const at = now();
+  for (const m of await allMatches()) {
+    if (m.status === "waiting" && !isFreshWaiting(m, at)) await cancelWaiting(m);
+  }
+  // Prune queue ids that no longer point at a fresh public waiter.
+  const queue = await store.lrange("gp:queue");
+  for (const id of queue) {
+    const m = await loadMatch(id);
+    if (!m || m.status !== "waiting" || m.kind !== "public") {
+      await store.lrem("gp:queue", String(id));
+    }
+  }
+}
+
 async function activeMatchFor(token) {
   const id = await store.get(`gp:player:${token}`);
-  if (!id) return null;
-  const m = await loadMatch(id);
-  if (!m || (m.status !== "waiting" && m.status !== "playing")) return null;
-  if (m.status === "waiting" && now() - m.createdAt > WAITING_TTL_MS) {
-    m.status = "cancelled";
-    await saveMatch(m);
-    await store.lrem("gp:queue", String(m.id));
+  let m = id ? await loadMatch(id) : null;
+  if (!m || (m.status !== "waiting" && m.status !== "playing")) {
+    // Fall back to a scan: the player pointer may be stale (older deploys,
+    // merged rooms) while a waiting/playing room for this token exists.
+    const mine = (await allMatches()).filter(
+      (x) =>
+        (x.p1.token === token || (x.p2 && x.p2.token === token)) &&
+        (x.status === "waiting" || x.status === "playing"),
+    );
+    m = mine.find((x) => x.status === "playing") || mine[mine.length - 1] || null;
+    if (m) await store.set(`gp:player:${token}`, String(m.id));
+  }
+  if (!m) return null;
+  if (m.status === "waiting" && !isFreshWaiting(m)) {
+    await cancelWaiting(m);
     return null;
   }
   if (m.status === "playing" && m.startedAt && now() > m.startedAt + TOTAL_MS + 30_000) {
@@ -247,46 +371,127 @@ async function activeMatchFor(token) {
   return m;
 }
 
+/** Drop duplicate waiting rooms for one player (past races / stale intents). */
+async function cancelOwnWaitingExcept(token, exceptId) {
+  for (const m of await allMatches()) {
+    if (m.status === "waiting" && m.p1.token === token && m.id !== exceptId) {
+      await cancelWaiting(m);
+    }
+  }
+}
+
+/**
+ * Re-purpose the player's waiting room for the newly chosen intent
+ * (public queue <-> private challenge), refreshing identity fields and the
+ * freshness heartbeat, keeping the invite code.
+ */
+async function refreshWaiting(m, args, kind) {
+  m.kind = kind;
+  m.mode = args.mode || m.mode;
+  m.seed =
+    m.mode === "daily"
+      ? `smart:${args.dateKey}`
+      : args.mode === "free" && m.seed.startsWith("smart:")
+        ? `smart-free:${now()}:${Math.random()}`
+        : m.seed;
+  m.dateKey = args.dateKey || m.dateKey;
+  m.p1.statsToken = args.statsToken || m.p1.statsToken;
+  m.p1.city = args.city;
+  m.p1.name = args.name || null;
+  m.p1.lastSeen = now();
+  await saveMatch(m);
+  await store.lrem("gp:queue", String(m.id));
+  if (kind === "public") await store.lpush("gp:queue", String(m.id));
+  await store.set(`gp:player:${args.token}`, String(m.id));
+  return m;
+}
+
+/** Join the oldest fresh public waiter, whatever their city. */
+async function joinWaitingOpponent(args) {
+  const at = now();
+  const waiting = (await allMatches()).filter(
+    (m) =>
+      m.status === "waiting" &&
+      m.kind === "public" &&
+      m.p1.token !== args.token &&
+      isFreshWaiting(m, at),
+  );
+  const pick = waiting[0];
+  if (!pick) return null;
+  return joinMatch(pick, args);
+}
+
 // ---------- actions ----------
 const actions = {
   async findMatch(args) {
+    await cleanupMatches();
     const mine = await activeMatchFor(args.token);
-    if (mine) return stateFor(mine, args.token);
-    const queue = await store.lrange("gp:queue");
-    let fallback = null;
-    for (const id of queue.reverse()) {
-      const m = await loadMatch(id);
-      if (!m || m.status !== "waiting" || m.kind !== "public" || m.p1.token === args.token) continue;
-      if (now() - m.createdAt > WAITING_TTL_MS) {
-        m.status = "cancelled";
-        await saveMatch(m);
-        await store.lrem("gp:queue", String(m.id));
-        continue;
+    if (mine && mine.status === "playing") {
+      const me = mine.p1.token === args.token ? mine.p1 : mine.p2;
+      if (me) {
+        me.lastSeen = now();
+        await saveMatch(mine);
       }
-      if (m.p1.city !== args.city) return stateFor(await joinMatch(m, args), args.token);
-      fallback = fallback || m;
+      return stateFor(mine, args.token);
     }
-    if (fallback) return stateFor(await joinMatch(fallback, args), args.token);
+    if (mine && mine.status === "waiting") {
+      // Never just hand the waiting room back (that is how two searchers
+      // stayed invisible to each other): refresh it into the public queue,
+      // then merge with any other waiting player.
+      const refreshed = await refreshWaiting(mine, args, "public");
+      await cancelOwnWaitingExcept(args.token, refreshed.id);
+      const joined = await joinWaitingOpponent(args);
+      if (joined) {
+        await cancelWaiting(refreshed);
+        return stateFor(joined, args.token);
+      }
+      return stateFor(refreshed, args.token);
+    }
+    const joined = await joinWaitingOpponent(args);
+    if (joined) return stateFor(joined, args.token);
     return stateFor(await createMatch(args, "public"), args.token);
   },
 
   async createChallenge(args) {
+    await cleanupMatches();
     const mine = await activeMatchFor(args.token);
-    if (mine && mine.status === "waiting") return stateFor(mine, args.token);
+    if (mine && mine.status === "playing") return stateFor(mine, args.token);
+    if (mine && mine.status === "waiting") {
+      const refreshed = await refreshWaiting(mine, args, "challenge");
+      await cancelOwnWaitingExcept(args.token, refreshed.id);
+      return stateFor(refreshed, args.token);
+    }
     return stateFor(await createMatch(args, "challenge"), args.token);
   },
 
   async joinChallenge(args) {
+    await cleanupMatches();
     const id = await store.get(`gp:code:${String(args.code).toUpperCase()}`);
     const m = id ? await loadMatch(id) : null;
     if (!m || m.status === "cancelled" || m.status === "done") {
       return { ...emptyState(), error: "not_found" };
     }
     if (m.p1.token === args.token || (m.p2 && m.p2.token === args.token)) {
-      return { ...stateFor(m, args.token), error: "own" };
+      return { ...(await stateFor(m, args.token)), error: "own" };
     }
     if (m.status !== "waiting" || m.p2) return { ...emptyState(), error: "full" };
-    return { ...stateFor(await joinMatch(m, args), args.token), error: null };
+    const mine = await activeMatchFor(args.token);
+    if (mine && mine.status === "playing") return { ...emptyState(), error: "full" };
+    const joined = await joinMatch(m, args);
+    // Leave no ghost queue entry behind for the joiner.
+    if (mine && mine.status === "waiting") await cancelWaiting(mine);
+    await cancelOwnWaitingExcept(args.token, joined.id);
+    return { ...(await stateFor(joined, args.token)), error: null };
+  },
+
+  async matchmakingStatus() {
+    await cleanupMatches();
+    const presence = await presenceCounts(null);
+    return {
+      playersOnline: presence.playersOnline,
+      searchingCount: presence.searchingCount,
+      serverNow: now(),
+    };
   },
 
   async matchState(args) {
@@ -295,10 +500,8 @@ const actions = {
     const me = m.p1.token === args.token ? m.p1 : m.p2 && m.p2.token === args.token ? m.p2 : null;
     // Only the two participants may read a match (ids are sequential).
     if (!me) return emptyState();
-    if (me) {
-      me.lastSeen = now();
-      await saveMatch(m);
-    }
+    me.lastSeen = now();
+    await saveMatch(m);
     m = await maybeFinalize(m);
     return stateFor(m, args.token);
   },
@@ -308,7 +511,7 @@ const actions = {
     if (!m) return emptyState();
     const me = m.p1.token === args.token ? m.p1 : m.p2 && m.p2.token === args.token ? m.p2 : null;
     if (!me) return emptyState();
-    if (me && m.status === "playing" && m.startedAt) {
+    if (m.status === "playing" && m.startedAt) {
       const roundStart = m.startedAt + args.qIndex * ROUND_MS;
       const answerEnd = roundStart + ANSWER_MS;
       const inWindow = now() >= roundStart - 1500 && now() <= answerEnd + 2000;
@@ -329,9 +532,7 @@ const actions = {
   async cancelMatch(args) {
     const m = await loadMatch(args.matchId);
     if (m && m.status === "waiting" && m.p1.token === args.token) {
-      m.status = "cancelled";
-      await saveMatch(m);
-      await store.lrem("gp:queue", String(m.id));
+      await cancelWaiting(m);
       return { ok: true };
     }
     return { ok: false };
@@ -386,7 +587,53 @@ const actions = {
   },
 };
 
+// Actions that mutate matchmaking state run under the in-process lock.
+const SERIALIZED = new Set([
+  "findMatch",
+  "createChallenge",
+  "joinChallenge",
+  "matchState",
+  "submitAnswer",
+  "cancelMatch",
+  "submitCityBattle",
+]);
+
+// ---------- CORS (GitHub Pages -> Render is cross-origin) ----------
+const DEFAULT_ORIGINS = "https://omardhaif3.github.io";
+function applyCors(req, res) {
+  const origin = req.headers && (req.headers.origin || req.headers.Origin);
+  const allowed = (process.env.ALLOWED_ORIGINS || DEFAULT_ORIGINS)
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const isLocal =
+    origin &&
+    (origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:"));
+  if (origin && (allowed.includes("*") || allowed.includes(origin) || isLocal)) {
+    if (typeof res.setHeader === "function") {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+      res.setHeader("Access-Control-Max-Age", "86400");
+      res.setHeader("Vary", "Origin");
+    }
+    return true;
+  }
+  return false;
+}
+
 export default async function handler(req, res) {
+  applyCors(req, res);
+  if (req.method === "OPTIONS") {
+    if (typeof res.status === "function") res.status(204);
+    if (typeof res.end === "function") res.end();
+    else res.json({});
+    return;
+  }
+  if (req.method === "GET") {
+    res.status(200).json({ ok: true, service: "madinatak-azka-api", actions: Object.keys(actions) });
+    return;
+  }
   if (req.method !== "POST") {
     res.status(405).json({ error: "method_not_allowed" });
     return;
@@ -398,9 +645,17 @@ export default async function handler(req, res) {
       res.status(404).json({ error: `unknown action: ${action}` });
       return;
     }
-    const data = await fn(args || {});
+    const data = SERIALIZED.has(action)
+      ? await serialized(() => fn(args || {}))
+      : await fn(args || {});
     res.status(200).json({ data });
   } catch (e) {
     res.status(500).json({ error: String(e && e.message ? e.message : e) });
   }
+}
+
+// Test hooks (unused in production): direct action access + clean state.
+export const __actions = actions;
+export function __resetForTests() {
+  mem.clear();
 }

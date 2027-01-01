@@ -32,7 +32,15 @@ export function GameHeader({
   );
 }
 
-export function ShareButtons({ t, text }: { t: Strings; text: string }) {
+export function ShareButtons({
+  t,
+  text,
+  label,
+}: {
+  t: Strings;
+  text: string;
+  label?: string;
+}) {
   const [copied, setCopied] = useState(false);
   const encoded = encodeURIComponent(text);
 
@@ -64,7 +72,7 @@ export function ShareButtons({ t, text }: { t: Strings; text: string }) {
 
   return (
     <div>
-      <p className="mb-2 text-center text-sm font-bold text-[var(--dim)]">{t.share}</p>
+      <p className="mb-2 text-center text-sm font-bold text-[var(--dim)]">{label ?? t.share}</p>
       <div className="flex gap-2">
         <button type="button" onClick={copy} className={`${btn} bg-[var(--surface)] text-[var(--surface-ink)]`}>
           {copied ? t.copied : t.copy}

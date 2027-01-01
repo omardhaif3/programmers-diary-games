@@ -18,7 +18,11 @@ const ANSWER_MS = 10_000;
 const ROUND_MS = 13_500;
 const TOTAL_MS = ROUND_MS * 5;
 const COUNTDOWN_MS = 3_500;
-const WAITING_TTL_MS = 3 * 60_000;
+// A waiting room is matchable only while its owner keeps polling
+// (lastSeen freshness): closed tabs expire, active searchers never do.
+const PUBLIC_FRESH_MS = 45_000;
+const CHALLENGE_FRESH_MS = 3 * 60_000;
+const ONLINE_FRESH_MS = 45_000;
 const DEFAULT_ORIGINS = "https://omardhaif3.github.io";
 
 // ---------- validation (mirrors server/src/actions.ts zod schemas) ----------
@@ -30,6 +34,7 @@ function validJoin(a) {
   return (
     a &&
     isStr(a.token, 8, 80) &&
+    (a.statsToken === undefined || isStr(a.statsToken, 8, 80)) &&
     isStr(a.city, 1, 60) &&
     (a.name === undefined || isStr(a.name, 0, 24)) &&
     (a.mode === undefined || a.mode === "daily" || a.mode === "free") &&
@@ -50,6 +55,7 @@ const VALIDATORS = {
     isInt(a.qIndex, 0, 4) &&
     isInt(a.points, 0, 150),
   cancelMatch: (a) => a && isInt(a.matchId, 1, Number.MAX_SAFE_INTEGER) && isStr(a.token, 8, 80),
+  matchmakingStatus: (a) => !a || typeof a === "object",
   submitCityBattle: (a) =>
     a &&
     isStr(a.city, 1, 60) &&
@@ -117,7 +123,7 @@ function makeCode() {
 function prune(s) {
   const cutoff = now() - 2 * 60 * 60_000;
   for (const [id, m] of Object.entries(s.matches)) {
-    const staleWaiting = m.status === "waiting" && now() - m.createdAt > WAITING_TTL_MS;
+    const staleWaiting = m.status === "waiting" && !isFreshWaiting(m);
     const staleDone = (m.status === "done" || m.status === "cancelled") && m.createdAt < cutoff;
     if (staleWaiting || staleDone) {
       if (staleWaiting) m.status = "cancelled";
@@ -142,7 +148,36 @@ function prune(s) {
 }
 
 // ---------- game logic (same semantics as server/src/actions.ts) ----------
-function stateFor(m, token) {
+function isFreshWaiting(m) {
+  if (!m || m.status !== "waiting") return false;
+  const freshMs = m.kind === "public" ? PUBLIC_FRESH_MS : CHALLENGE_FRESH_MS;
+  return now() - m.p1.lastSeen <= freshMs;
+}
+
+function presenceCounts(s, forMatch) {
+  const at = now();
+  const online = new Set();
+  let searchingCount = 0;
+  let queuePosition = 0;
+  const matches = Object.values(s.matches).sort((a, b) => a.id - b.id);
+  for (const m of matches) {
+    if (m.status === "waiting" && isFreshWaiting(m)) {
+      online.add(m.p1.token);
+      if (m.kind === "public") {
+        searchingCount += 1;
+        if (forMatch && m.id <= forMatch.id) queuePosition += 1;
+      }
+    }
+    if (m.status === "playing") {
+      if (at - m.p1.lastSeen <= ONLINE_FRESH_MS) online.add(m.p1.token);
+      if (m.p2 && at - m.p2.lastSeen <= ONLINE_FRESH_MS) online.add(m.p2.token);
+    }
+  }
+  if (!forMatch || forMatch.status !== "waiting" || forMatch.kind !== "public") queuePosition = 0;
+  return { playersOnline: online.size, searchingCount, queuePosition };
+}
+
+function stateFor(s, m, token) {
   const isP1 = m.p1.token === token;
   const me = isP1 ? m.p1 : m.p2 || { answers: emptyAnswers(), score: 0 };
   const opp = isP1 ? m.p2 : m.p1;
@@ -164,6 +199,7 @@ function stateFor(m, token) {
     myScore: me.score,
     myAnswers: me.answers,
     awarded: Boolean(m.awarded),
+    ...presenceCounts(s, m),
   };
 }
 
@@ -172,6 +208,7 @@ const emptyState = () => ({
   startedAt: null, serverNow: now(), opponentCity: null, opponentName: null,
   opponentScore: 0, opponentAnswers: emptyAnswers(), opponentLastSeen: 0,
   myScore: 0, myAnswers: emptyAnswers(), awarded: false,
+  playersOnline: 0, searchingCount: 0, queuePosition: 0,
 });
 
 function awardCity(s, { city, dateKey, points, correct, won, token }) {
@@ -215,11 +252,11 @@ function maybeFinalize(s, m) {
   const correct = (p) => p.answers.filter((a) => (a ?? 0) > 0).length;
   awardCity(s, {
     city: m.p1.city, dateKey: m.dateKey, points: m.p1.score,
-    correct: correct(m.p1), won: m.p1.score > m.p2.score, token: m.p1.token,
+    correct: correct(m.p1), won: m.p1.score > m.p2.score, token: m.p1.statsToken || m.p1.token,
   });
   awardCity(s, {
     city: m.p2.city, dateKey: m.dateKey, points: m.p2.score,
-    correct: correct(m.p2), won: m.p2.score > m.p1.score, token: m.p2.token,
+    correct: correct(m.p2), won: m.p2.score > m.p1.score, token: m.p2.statsToken || m.p2.token,
   });
   return m;
 }
@@ -240,7 +277,8 @@ function createMatch(s, args, kind) {
     startedAt: null,
     awarded: false,
     p1: {
-      token: args.token, city: args.city.trim(), name: args.name?.trim() || null,
+      token: args.token, statsToken: args.statsToken || null,
+      city: args.city.trim(), name: args.name?.trim() || null,
       answers: emptyAnswers(), score: 0, lastSeen: now(),
     },
     p2: null,
@@ -254,7 +292,8 @@ function createMatch(s, args, kind) {
 
 function joinMatch(s, m, args) {
   m.p2 = {
-    token: args.token, city: args.city.trim(), name: args.name?.trim() || null,
+    token: args.token, statsToken: args.statsToken || null,
+    city: args.city.trim(), name: args.name?.trim() || null,
     answers: emptyAnswers(), score: 0, lastSeen: now(),
   };
   m.status = "playing";
@@ -264,13 +303,37 @@ function joinMatch(s, m, args) {
   return m;
 }
 
+function cancelWaiting(s, m) {
+  if (m.status !== "waiting") return;
+  m.status = "cancelled";
+  s.queue = s.queue.filter((q) => q !== m.id);
+}
+
+function cleanupMatches(s) {
+  for (const m of Object.values(s.matches)) {
+    if (m.status === "waiting" && !isFreshWaiting(m)) cancelWaiting(s, m);
+  }
+  s.queue = s.queue.filter(
+    (id) => s.matches[id] && s.matches[id].status === "waiting" && s.matches[id].kind === "public",
+  );
+}
+
 function activeMatchFor(s, token) {
-  const id = s.players[token];
-  const m = id ? s.matches[id] : null;
-  if (!m || (m.status !== "waiting" && m.status !== "playing")) return null;
-  if (m.status === "waiting" && now() - m.createdAt > WAITING_TTL_MS) {
-    m.status = "cancelled";
-    s.queue = s.queue.filter((q) => q !== m.id);
+  let m = s.matches[s.players[token]] || null;
+  if (!m || (m.status !== "waiting" && m.status !== "playing")) {
+    const mine = Object.values(s.matches)
+      .filter(
+        (x) =>
+          (x.p1.token === token || (x.p2 && x.p2.token === token)) &&
+          (x.status === "waiting" || x.status === "playing"),
+      )
+      .sort((a, b) => a.id - b.id);
+    m = mine.find((x) => x.status === "playing") || mine[mine.length - 1] || null;
+    if (m) s.players[token] = m.id;
+  }
+  if (!m) return null;
+  if (m.status === "waiting" && !isFreshWaiting(m)) {
+    cancelWaiting(s, m);
     return null;
   }
   if (m.status === "playing" && m.startedAt && now() > m.startedAt + TOTAL_MS + 30_000) {
@@ -280,44 +343,118 @@ function activeMatchFor(s, token) {
   return m;
 }
 
+function cancelOwnWaitingExcept(s, token, exceptId) {
+  for (const m of Object.values(s.matches)) {
+    if (m.status === "waiting" && m.p1.token === token && m.id !== exceptId) {
+      cancelWaiting(s, m);
+    }
+  }
+}
+
+/**
+ * Re-purpose the player's waiting room for the newly chosen intent
+ * (public queue <-> private challenge), keeping the invite code.
+ */
+function refreshWaiting(s, m, args, kind) {
+  m.kind = kind;
+  m.mode = args.mode || m.mode;
+  m.seed =
+    m.mode === "daily"
+      ? `smart:${args.dateKey}`
+      : args.mode === "free" && m.seed.startsWith("smart:")
+        ? `smart-free:${now()}:${Math.random()}`
+        : m.seed;
+  m.dateKey = args.dateKey || m.dateKey;
+  m.p1.statsToken = args.statsToken || m.p1.statsToken;
+  m.p1.city = args.city.trim();
+  m.p1.name = args.name?.trim() || null;
+  m.p1.lastSeen = now();
+  s.queue = s.queue.filter((q) => q !== m.id);
+  if (kind === "public") s.queue.push(m.id);
+  s.players[args.token] = m.id;
+  return m;
+}
+
+/** Join the oldest fresh public waiter, whatever their city. */
+function joinWaitingOpponent(s, args) {
+  const waiting = Object.values(s.matches)
+    .filter(
+      (m) =>
+        m.status === "waiting" &&
+        m.kind === "public" &&
+        m.p1.token !== args.token &&
+        isFreshWaiting(m),
+    )
+    .sort((a, b) => a.id - b.id);
+  const pick = waiting[0];
+  return pick ? joinMatch(s, pick, args) : null;
+}
+
 const actions = {
   findMatch(s, args) {
+    cleanupMatches(s);
     const mine = activeMatchFor(s, args.token);
-    if (mine) return stateFor(mine, args.token);
-    let fallback = null;
-    for (const id of [...s.queue]) {
-      const m = s.matches[id];
-      if (!m || m.status !== "waiting" || m.kind !== "public" || m.p1.token === args.token) continue;
-      if (now() - m.createdAt > WAITING_TTL_MS) {
-        m.status = "cancelled";
-        s.queue = s.queue.filter((q) => q !== m.id);
-        continue;
-      }
-      // Prefer a waiting player from a different city, oldest first.
-      if (m.p1.city !== args.city.trim()) return stateFor(joinMatch(s, m, args), args.token);
-      fallback = fallback || m;
+    if (mine && mine.status === "playing") {
+      const me = mine.p1.token === args.token ? mine.p1 : mine.p2;
+      if (me) me.lastSeen = now();
+      return stateFor(s, mine, args.token);
     }
-    if (fallback) return stateFor(joinMatch(s, fallback, args), args.token);
-    return stateFor(createMatch(s, args, "public"), args.token);
+    if (mine && mine.status === "waiting") {
+      // Never just hand the waiting room back (that is how two searchers
+      // stayed invisible to each other): refresh it into the public queue,
+      // then merge with any other waiting player.
+      const refreshed = refreshWaiting(s, mine, args, "public");
+      cancelOwnWaitingExcept(s, args.token, refreshed.id);
+      const joined = joinWaitingOpponent(s, args);
+      if (joined) {
+        cancelWaiting(s, refreshed);
+        return stateFor(s, joined, args.token);
+      }
+      return stateFor(s, refreshed, args.token);
+    }
+    const joined = joinWaitingOpponent(s, args);
+    if (joined) return stateFor(s, joined, args.token);
+    return stateFor(s, createMatch(s, args, "public"), args.token);
   },
 
   createChallenge(s, args) {
+    cleanupMatches(s);
     const mine = activeMatchFor(s, args.token);
-    if (mine && mine.status === "waiting") return stateFor(mine, args.token);
-    return stateFor(createMatch(s, args, "challenge"), args.token);
+    if (mine && mine.status === "playing") return stateFor(s, mine, args.token);
+    if (mine && mine.status === "waiting") {
+      const refreshed = refreshWaiting(s, mine, args, "challenge");
+      cancelOwnWaitingExcept(s, args.token, refreshed.id);
+      return stateFor(s, refreshed, args.token);
+    }
+    return stateFor(s, createMatch(s, args, "challenge"), args.token);
   },
 
   joinChallenge(s, args) {
-    const id = s.codes[String(args.code).trim().toUpperCase()];
-    const m = id ? s.matches[id] : null;
+    cleanupMatches(s);
+    const m = s.matches[s.codes[String(args.code).trim().toUpperCase()]];
     if (!m || m.status === "cancelled" || m.status === "done") {
       return { ...emptyState(), error: "not_found" };
     }
     if (m.p1.token === args.token || (m.p2 && m.p2.token === args.token)) {
-      return { ...stateFor(m, args.token), error: "own" };
+      return { ...stateFor(s, m, args.token), error: "own" };
     }
     if (m.status !== "waiting" || m.p2) return { ...emptyState(), error: "full" };
-    return { ...stateFor(joinMatch(s, m, args), args.token), error: null };
+    const mine = activeMatchFor(s, args.token);
+    if (mine && mine.status === "playing") return { ...emptyState(), error: "full" };
+    const joined = joinMatch(s, m, args);
+    if (mine && mine.status === "waiting") cancelWaiting(s, mine);
+    cancelOwnWaitingExcept(s, args.token, joined.id);
+    return { ...stateFor(s, joined, args.token), error: null };
+  },
+
+  matchmakingStatus(s) {
+    cleanupMatches(s);
+    const presence = presenceCounts(s, null);
+    return {
+      playersOnline: presence.playersOnline,
+      searchingCount: presence.searchingCount,
+      serverNow: now(),
+    };
   },
 
   matchState(s, args) {
@@ -327,7 +464,7 @@ const actions = {
     // Only the two participants may read a match (ids are sequential).
     if (!me) return emptyState();
     me.lastSeen = now();
-    return stateFor(maybeFinalize(s, m), args.token);
+    return stateFor(s, maybeFinalize(s, m), args.token);
   },
 
   submitAnswer(s, args) {
@@ -350,7 +487,7 @@ const actions = {
         me.lastSeen = now();
       }
     }
-    return stateFor(maybeFinalize(s, m), args.token);
+    return stateFor(s, maybeFinalize(s, m), args.token);
   },
 
   cancelMatch(s, args) {
