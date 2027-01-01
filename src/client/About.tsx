@@ -134,8 +134,8 @@ export function AboutPage({ lang, onBack }: { lang: Lang; onBack: () => void }) 
             {t.brand}
           </span>
         </div>
-        <div className="px-6 pb-6 text-center">
-          <h2 className="font-display -mt-6 text-4xl font-black leading-tight">{t.aboutName}</h2>
+        <div className="px-6 pb-6 pt-4 text-center">
+          <h2 className="font-display text-4xl font-black leading-tight">{t.aboutName}</h2>
           <p className="font-display mt-1 text-lg font-extrabold text-[var(--accent)]">{t.aboutRole}</p>
           <p className="mt-1 text-sm font-bold text-[var(--dim)]" dir={lang === "ar" ? "rtl" : "ltr"}>
             {t.aboutRoleSub}

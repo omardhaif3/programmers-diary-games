@@ -169,7 +169,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setScreen("about")}
-            aria-label={t.aboutTitle}
+            aria-label={`${t.brand} — ${t.aboutTitle}`}
             className="font-display min-h-11 rounded-full bg-[var(--panel)] px-4 font-black text-[var(--accent)] active:scale-95"
           >
             {t.brand}
