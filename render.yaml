@@ -1,5 +1,13 @@
 # Render Blueprint — «مدينتك أذكى؟» match server (free web service).
 # One Node service serves the static game and POST /actions matchmaking.
+#
+# IMPORTANT (leaderboard persistence): the free service spins down after
+# ~15 min idle and restarts on every deploy. Without the two Upstash env
+# vars below, all state lives in RAM and every city vanishes from the
+# leaderboard on each restart. Create a free Upstash Redis database
+# (console.upstash.com, no card) and paste its REST URL + token here /
+# in the Render dashboard (Environment). Verify at /health:
+# "storage":"durable-redis".
 services:
   - type: web
     name: programmers-diary-games-api
@@ -11,3 +19,12 @@ services:
     envVars:
       - key: ALLOWED_ORIGINS
         value: https://omardhaif3.github.io
+      # Free durable storage (Upstash Redis REST) — required so the city
+      # leaderboard survives spin-downs/restarts/redeploys.
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      # Optional: live AI question generation (free Gemini key).
+      - key: GEMINI_API_KEY
+        sync: false

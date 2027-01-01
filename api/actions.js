@@ -5,9 +5,14 @@
 //
 // Storage: Upstash Redis / Vercel KV over REST when env vars are present
 // (UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN, or the KV_REST_API_*
-// pair Vercel injects). Without them it falls back to in-memory storage,
-// which is correct for a single warm instance (the Render free service):
-// matchmaking mutations are serialized through an in-process lock so two
+// pair Vercel injects). THIS IS REQUIRED FOR PERSISTENCE: without it the
+// fallback is in-memory storage, and the Render free service spins down
+// after ~15 minutes idle (and restarts on every deploy) — each restart
+// wipes RAM, so every city vanishes from the leaderboard, all-time
+// included. With the two Upstash env vars set (free tier, no card) the
+// boards survive sleep, restarts and redeploys forever. GET /health
+// reports which mode is live ("storage": "durable-redis" | "memory-ephemeral").
+// Matchmaking mutations are serialized through an in-process lock so two
 // simultaneous searches can never create two invisible queue entries.
 //
 // Matchmaking invariants (the fix for "we both searched and never saw
@@ -248,6 +253,15 @@ async function aiGenerateOnce(seed, prompt, env) {
 const REDIS_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
 const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
 const useRedis = Boolean(REDIS_URL && REDIS_TOKEN);
+const bootedAt = new Date().toISOString();
+if (!useRedis) {
+  console.warn(
+    "[madinatak-azka] WARNING: no UPSTASH_REDIS_REST_URL/TOKEN — running on " +
+      "in-memory storage. Leaderboard cities will be wiped on every " +
+      "spin-down/restart/redeploy. Set the two free Upstash env vars " +
+      "to make the boards permanent (see README).",
+  );
+}
 
 async function redis(cmd) {
   const res = await fetch(REDIS_URL, {
@@ -988,7 +1002,15 @@ export default async function handler(req, res) {
     return;
   }
   if (req.method === "GET") {
-    res.status(200).json({ ok: true, service: "madinatak-azka-api", actions: Object.keys(actions) });
+    res.status(200).json({
+      ok: true,
+      service: "madinatak-azka-api",
+      // "durable-redis" = leaderboard survives restarts forever;
+      // "memory-ephemeral" = cities vanish on spin-down/redeploy.
+      storage: useRedis ? "durable-redis" : "memory-ephemeral",
+      bootedAt,
+      actions: Object.keys(actions),
+    });
     return;
   }
   if (req.method !== "POST") {

@@ -82,7 +82,10 @@ export function CityLeaderboard({
   limit?: number;
   onPlay?: () => void;
 }) {
-  const [scope, setScope] = useState<"daily" | "all">("daily");
+  // All-time first: it never resets, so cities never "disappear" from the
+  // default view. The daily board is one tap away and clearly labeled as
+  // today-only (it resets at midnight by design).
+  const [scope, setScope] = useState<"daily" | "all">("all");
   const board = useQuery({
     queryKey: ["city-leaderboard", scope, today, limit],
     queryFn: () => api.cityLeaderboard({ scope, dateKey: today, limit }),
@@ -97,7 +100,7 @@ export function CityLeaderboard({
       <div className="mb-3 flex items-center justify-between gap-2">
         <h2 className="font-display text-lg font-extrabold">🏆 {t.cityBoard}</h2>
         <div className="flex rounded-full bg-[var(--bg-deep)] p-1" role="tablist" aria-label={t.cityBoard}>
-          {(["daily", "all"] as const).map((s) => (
+          {(["all", "daily"] as const).map((s) => (
             <button
               key={s}
               type="button"
@@ -113,6 +116,10 @@ export function CityLeaderboard({
           ))}
         </div>
       </div>
+
+      <p className="mb-3 text-center text-sm font-bold leading-relaxed text-[var(--dim)]">
+        {scope === "daily" ? `🌅 ${t.boardDailyNote}` : `♾️ ${t.boardAllNote}`}
+      </p>
 
       {onPlay && (
         <>
