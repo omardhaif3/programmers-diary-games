@@ -224,8 +224,16 @@ export function SmartGame({
   const [mode, setMode] = useState<Mode>(dailyDoneScore === null ? "daily" : "free");
   const [cityKey, setCityKey] = useState<string>(() => loadSetting("city") ?? "jeddah");
   const [name, setName] = useState<string>(() => loadSetting("player_name") ?? "");
-  const [codeInput, setCodeInput] = useState<string>(initialCode ?? "");
+  const [codeInput, setCodeInput] = useState<string>(
+    (initialCode ?? "").toUpperCase().replace(/[^A-Z0-9]/g, ""),
+  );
   const [joinError, setJoinError] = useState<string | null>(null);
+  const [joining, setJoining] = useState(false);
+  // The challenge panel («تحدَّ صديقاً») is the only place codes live:
+  // create a room to get your own code, or enter a friend's code. A
+  // ?challenge=CODE link opens it automatically with the code filled in.
+  const [challengeOpen, setChallengeOpen] = useState<boolean>(!!initialCode);
+  const [challengeMode, setChallengeMode] = useState<Mode | undefined>(undefined);
   const [searchError, setSearchError] = useState(false);
   const [match, setMatch] = useState<MatchState | null>(null);
   const [searchKind, setSearchKind] = useState<"public" | "challenge">("public");
@@ -374,8 +382,10 @@ export function SmartGame({
 
   const joinByCode = async () => {
     const code = codeInput.trim().toUpperCase();
-    if (code.length < 4) return;
+    if (code.length < 4 || joining) return;
     const seq = ++searchSeqRef.current;
+    if (challengeMode) setMode(challengeMode);
+    setJoining(true);
     setJoinError(null);
     setSearchError(false);
     setSearchKind("challenge");
@@ -388,22 +398,33 @@ export function SmartGame({
     lockedRef.current = null;
     setOpponentType("real");
     try {
-      const m = await api.joinChallenge({ ...joinArgs(), code });
+      const m = await api.joinChallenge({ ...joinArgs(challengeMode), code });
       if (seq !== searchSeqRef.current) return;
       if (m.error === "not_found") setJoinError(t.codeNotFound);
       else if (m.error === "full") setJoinError(t.codeFull);
       else if (m.error === "own") {
+        // Own code: the panel switches to the waiting view showing the
+        // code to share, instead of joining against ourselves.
         setJoinError(t.codeOwn);
         applyMatch(m, seq);
         setPhase("searching");
       } else {
+        setChallengeOpen(false);
         applyMatch(m, seq);
       }
     } catch {
-      // Stay on setup so the entered code is not lost; the server may just
-      // be waking up — tapping join again reconnects.
+      // Stay in the panel so the entered code is not lost; the server may
+      // just be waking up — tapping join again reconnects.
       if (seq === searchSeqRef.current) setJoinError(t.matchError);
+    } finally {
+      setJoining(false);
     }
+  };
+
+  const openChallenge = (modeOverride?: Mode) => {
+    setChallengeMode(modeOverride);
+    setJoinError(null);
+    setChallengeOpen(true);
   };
 
   const cancelSearch = () => {
@@ -413,8 +434,25 @@ export function SmartGame({
     }
     setMatch(null);
     setSearchError(false);
+    setChallengeOpen(false);
     setPhase("setup");
   };
+
+  // Once a real match starts, the challenge panel has done its job.
+  useEffect(() => {
+    if (phase === "live" || phase === "botPlaying") setChallengeOpen(false);
+  }, [phase]);
+
+  // Escape closes the panel (but not while a challenge room is waiting —
+  // that takes the explicit cancel button so the room is cleaned up).
+  useEffect(() => {
+    if (!challengeOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && phase !== "searching") setChallengeOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [challengeOpen, phase]);
 
   const handleBack = () => {
     // Leaving while waiting must remove our queue entry, otherwise the
@@ -668,6 +706,7 @@ export function SmartGame({
       void api.cancelMatch({ matchId: match.matchId, token: tokenRef.current }).catch(() => {});
     }
     setMatch(null);
+    setChallengeOpen(false);
     setOpponentType("training");
     recordedRef.current = false;
     lockedRef.current = null;
@@ -815,6 +854,10 @@ export function SmartGame({
     phase === "live" &&
     (match?.opponentLastSeen ?? 0) > 0 &&
     serverNow - (match?.opponentLastSeen ?? 0) > 15_000;
+  // Waiting inside the challenge panel (room created, friend not in yet):
+  // the panel shows the code/share/cancel, so the generic searching
+  // screen stays hidden behind it.
+  const challengeWaiting = challengeOpen && phase === "searching" && searchKind === "challenge";
 
   const shareText =
     lang === "ar"
@@ -823,8 +866,8 @@ export function SmartGame({
 
   const challengeShareText =
     lang === "ar"
-      ? `⚔️ أتحداك في «أذكى مدينة»!\nافتح اللعبة وادخل رمز التحدي: ${match?.code ?? ""}\nأنا ألعب باسم ${cityDisplay(cityKey, lang)} — من أذكى؟ من «مدينتك أذكى؟» — يوميات مبرمج`
-      : `⚔️ I challenge you in Smartest City!\nOpen the game and enter challenge code: ${match?.code ?? ""}\nI'm playing for ${cityDisplay(cityKey, lang)} — who's smarter? From «Is Your City Smarter?» by Programmer's Diary`;
+      ? `⚔️ أتحداك في «أذكى مدينة»!\nافتح اللعبة، اضغط «تحدَّ صديقاً» ثم ادخل رمز التحدي: ${match?.code ?? ""}\nأنا ألعب باسم ${cityDisplay(cityKey, lang)} — من أذكى؟ من «مدينتك أذكى؟» — يوميات مبرمج`
+      : `⚔️ I challenge you in Smartest City!\nOpen the game, tap “Challenge a friend”, then enter challenge code: ${match?.code ?? ""}\nI'm playing for ${cityDisplay(cityKey, lang)} — who's smarter? From «Is Your City Smarter?» by Programmer's Diary`;
 
   const raceBars = (
     <section className="rounded-3xl bg-[var(--panel)] p-4" aria-label={`${t.yourCity} ${displayMy} ${t.vs} ${displayOpp}`}>
@@ -1038,7 +1081,8 @@ export function SmartGame({
           <div className="-mt-1 grid grid-cols-1 gap-2">
             <button
               type="button"
-              onClick={() => void startSearch("challenge")}
+              onClick={() => openChallenge()}
+              aria-haspopup="dialog"
               className="font-display min-h-14 rounded-full bg-[var(--surface)] px-4 text-xl font-black text-[var(--surface-ink)] transition-transform active:scale-[0.98]"
             >
               👥 {t.challengeFriend}
@@ -1046,50 +1090,11 @@ export function SmartGame({
             <p className="text-center text-sm font-bold text-[var(--dim)]">{t.challengeHint}</p>
           </div>
 
-          <section
-            className="rounded-[2rem] bg-[var(--panel)] p-4 shadow-lg"
-            style={initialCode ? { boxShadow: "inset 0 0 0 2px var(--accent)" } : undefined}
-          >
-            <label htmlFor="challenge-code" className="font-black text-[var(--dim)]">
-              🎟️ {t.enterCode}
-            </label>
-            <div className="mt-2 flex gap-2">
-              <input
-                id="challenge-code"
-                value={codeInput}
-                {...FIELDS.joinChallenge.code}
-                onChange={(e) =>
-                  setCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))
-                }
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void joinByCode();
-                }}
-                placeholder="ABC123"
-                dir="ltr"
-                autoCapitalize="characters"
-                autoComplete="off"
-                className="font-display min-h-13 min-w-0 flex-1 rounded-2xl bg-[var(--bg-deep)] px-4 py-3 text-center text-xl font-black tracking-[0.3em] text-[var(--text)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
-              />
-              <button
-                type="button"
-                onClick={() => void joinByCode()}
-                disabled={codeInput.trim().length < 4}
-                className="font-display min-h-13 shrink-0 rounded-full px-5 text-lg font-black text-[#2a1e00] transition-transform active:scale-95 disabled:opacity-40"
-                style={{ background: ACCENT }}
-              >
-                {t.joinChallenge}
-              </button>
-            </div>
-            {joinError && (
-              <p className="mt-2 text-center font-black text-[#ff8fab]" role="alert">{joinError}</p>
-            )}
-          </section>
-
           <CityLeaderboard lang={lang} t={t} cityKey={cityKey} today={today} />
         </>
       )}
 
-      {phase === "searching" && (
+      {phase === "searching" && !challengeWaiting && (
         <>
           <section className="rounded-[2rem] bg-[var(--panel)] p-6 text-center shadow-lg">
             <div className="relative mx-auto h-28 w-28" aria-hidden>
@@ -1490,7 +1495,8 @@ export function SmartGame({
           </div>
           <button
             type="button"
-            onClick={() => void startSearch("challenge", "free")}
+            onClick={() => openChallenge("free")}
+            aria-haspopup="dialog"
             className="font-display min-h-13 rounded-full bg-[var(--surface)] px-3 py-3 text-lg font-black text-[var(--surface-ink)] transition-transform active:scale-[0.98]"
           >
             👥 {t.challengeFriend}
@@ -1498,6 +1504,200 @@ export function SmartGame({
           {mode === "daily" && <p className="text-center text-sm text-[var(--dim)]">{t.newDayTomorrow}</p>}
           <CityLeaderboard lang={lang} t={t} cityKey={cityKey} today={today} />
         </>
+      )}
+
+      {challengeOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 pb-safe sm:items-center"
+          onClick={() => {
+            if (!challengeWaiting) setChallengeOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.challengeFriend}
+            className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-[2rem] bg-[var(--panel)] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-2xl font-black">👥 {t.challengeFriend}</h2>
+              {!challengeWaiting && (
+                <button
+                  type="button"
+                  onClick={() => setChallengeOpen(false)}
+                  aria-label={t.closePanel}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--bg-deep)] text-xl font-black active:scale-95"
+                >
+                  <span aria-hidden>✕</span>
+                </button>
+              )}
+            </div>
+
+            {challengeWaiting ? (
+              <div className="mt-4 flex flex-col gap-4">
+                <div className="text-center">
+                  <div className="relative mx-auto h-20 w-20" aria-hidden>
+                    <span className="radar-ring" />
+                    <span className="radar-ring" style={{ animationDelay: "0.7s" }} />
+                    <span className="absolute inset-0 m-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--bg-deep)] text-3xl">
+                      {searchError && !match ? "📡" : "👥"}
+                    </span>
+                  </div>
+                  <h3 className="font-display mt-3 text-2xl font-black leading-tight" role="status" aria-live="polite">
+                    {searchError && !match ? t.connectingServer : t.waitingFriend}
+                  </h3>
+                  <p className="mt-1 font-bold leading-relaxed text-[var(--dim)]">
+                    {searchError
+                      ? match
+                        ? t.reconnecting
+                        : t.connectingHint
+                      : t.codeHint}
+                  </p>
+                  {joinError && (
+                    <p className="mt-2 font-black text-[#ff8fab]" role="alert">{joinError}</p>
+                  )}
+                </div>
+
+                {match?.code ? (
+                  <section className="rounded-[1.6rem] bg-gradient-to-br from-[#ffc93c] to-[#ff8a3c] p-4 text-center text-[#2a1e00]">
+                    <p className="font-black">{t.yourChallengeCode}</p>
+                    <div
+                      className="font-display mt-1 text-5xl font-black tracking-[0.22em]"
+                      dir="ltr"
+                      aria-label={`${t.yourChallengeCode}: ${match.code.split("").join(" ")}`}
+                    >
+                      {match.code}
+                    </div>
+                  </section>
+                ) : (
+                  <p className="text-center font-bold text-[var(--dim)]">✨ {t.preparingQuestions}</p>
+                )}
+
+                {match?.code && (
+                  <ShareButtons t={t} text={challengeShareText} label={t.shareInvite} />
+                )}
+
+                <div className="flex flex-wrap items-center justify-center gap-2 font-black">
+                  <span className="rounded-full bg-[var(--bg-deep)] px-4 py-2">
+                    📍 {cityDisplay(cityKey, lang)}
+                    {name.trim() ? ` · ${name.trim()}` : ""}
+                  </span>
+                  <span
+                    className="font-display rounded-full px-4 py-2 text-lg text-[#2a1e00]"
+                    style={{ background: ACCENT }}
+                    dir="ltr"
+                    aria-label={`${searchSecs} ${t.secondsShort}`}
+                  >
+                    {searchSecs}
+                    {t.secondsShort}
+                  </span>
+                  {match && !searchError && (
+                    <span className="flex items-center gap-1.5 rounded-full bg-[var(--bg-deep)] px-4 py-2 text-[#2ee59d]">
+                      <span className="live-dot h-2.5 w-2.5 shrink-0 rounded-full bg-[#2ee59d]" aria-hidden />
+                      {t.youAreVisible}
+                    </span>
+                  )}
+                </div>
+
+                {showTraining && (
+                  <section className="rounded-[1.6rem] bg-[var(--bg-deep)] p-4 text-center">
+                    <p className="font-black">{searchError ? t.matchError : t.trainingNote}</p>
+                    <p className="mt-1 text-sm font-bold text-[var(--dim)]">{t.trainingKeepsCity}</p>
+                    <div className="mt-3 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setTrainingDismissedAt(Date.now())}
+                        className="font-display min-h-13 flex-1 rounded-full px-3 py-3 text-lg font-black text-[#2a1e00] transition-transform active:scale-[0.98]"
+                        style={{ background: ACCENT }}
+                      >
+                        🔎 {t.keepWaiting}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void startTraining()}
+                        className="font-display min-h-13 flex-1 rounded-full bg-[var(--surface)] px-3 py-3 text-lg font-black text-[var(--surface-ink)] transition-transform active:scale-[0.98]"
+                      >
+                        🤖 {t.playTraining}
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                <button
+                  type="button"
+                  onClick={cancelSearch}
+                  className="font-display min-h-13 rounded-full bg-[var(--bg-deep)] px-3 py-3 text-lg font-black transition-transform active:scale-[0.98]"
+                >
+                  {t.cancelSearch}
+                </button>
+              </div>
+            ) : (
+              <div className="mt-4 flex flex-col gap-4">
+                <section>
+                  <button
+                    type="button"
+                    onClick={() => void startSearch("challenge", challengeMode)}
+                    className="font-display min-h-16 w-full rounded-full text-2xl font-black text-[#2a1e00] shadow-[0_14px_30px_rgba(255,154,60,0.35)] transition-transform active:scale-[0.98]"
+                    style={{ background: "linear-gradient(135deg,#ffc93c,#ff8a3c)" }}
+                  >
+                    🏠 {t.createRoom}
+                  </button>
+                  <p className="mt-2 text-center text-sm font-bold leading-relaxed text-[var(--dim)]">
+                    {t.createRoomHint}
+                  </p>
+                </section>
+
+                <div className="flex items-center gap-3" aria-hidden>
+                  <span className="h-px flex-1 bg-[var(--border)]" />
+                  <span className="font-display font-black text-[var(--dim)]">
+                    {lang === "ar" ? "أو" : "or"}
+                  </span>
+                  <span className="h-px flex-1 bg-[var(--border)]" />
+                </div>
+
+                <section
+                  className="rounded-[1.6rem] bg-[var(--bg-deep)] p-4"
+                  style={initialCode ? { boxShadow: "inset 0 0 0 2px var(--accent)" } : undefined}
+                >
+                  <label htmlFor="challenge-code" className="font-display text-lg font-black">
+                    🎟️ {t.enterCode}
+                  </label>
+                  <div className="mt-3 flex gap-2">
+                    <input
+                      id="challenge-code"
+                      value={codeInput}
+                      {...FIELDS.joinChallenge.code}
+                      onChange={(e) =>
+                        setCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void joinByCode();
+                      }}
+                      placeholder="ABC123"
+                      dir="ltr"
+                      autoCapitalize="characters"
+                      autoComplete="off"
+                      className="font-display min-h-13 min-w-0 flex-1 rounded-2xl bg-[var(--panel)] px-4 py-3 text-center text-xl font-black tracking-[0.3em] text-[var(--text)] outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void joinByCode()}
+                      disabled={codeInput.trim().length < 4 || joining}
+                      className="font-display min-h-13 shrink-0 rounded-full px-5 text-lg font-black text-[#2a1e00] transition-transform active:scale-95 disabled:opacity-40"
+                      style={{ background: ACCENT }}
+                    >
+                      {t.joinChallenge}
+                    </button>
+                  </div>
+                  {joinError && (
+                    <p className="mt-2 text-center font-black text-[#ff8fab]" role="alert">{joinError}</p>
+                  )}
+                </section>
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );
