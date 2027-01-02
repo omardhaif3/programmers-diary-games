@@ -38,6 +38,7 @@ function publicPath(urlPath) {
     .replace(/^\/+/, "");
   if (clean === "" || clean === "." || clean === "index.html") return "index.html";
   if (clean === "config.js") return "config.js";
+  if (["og-game-v2.jpg", "og-image.jpg", "icon-512.png", "robots.txt", "sitemap.xml"].includes(clean)) return clean;
   if (clean.startsWith("assets/") && !clean.includes("..")) return clean;
   return null;
 }
