@@ -275,6 +275,10 @@ export function SmartGame({
     if (seq !== undefined && seq !== searchSeqRef.current) return;
     offsetRef.current = m.serverNow - Date.now();
     setSearchStartServer((prev) => prev ?? m.serverNow);
+    // Pairing is one shared pool: a daily searcher can land in a free
+    // match (and vice versa) so nobody waits alone. Adopt the match's
+    // real mode so daily/best recording matches what was played.
+    if (m.mode && (m.status === "playing" || m.status === "done")) setMode(m.mode);
     setMatch(m);
     if (m.status === "playing" || m.status === "done") {
       setPhase((p) => (p === "result" ? p : "live"));
@@ -513,6 +517,12 @@ export function SmartGame({
       setNowTick(Date.now());
       setSearchStartServer((prev) => prev ?? matchQuery.data.serverNow);
       offsetRef.current = matchQuery.data.serverNow - Date.now();
+      if (
+        matchQuery.data.mode &&
+        (matchQuery.data.status === "playing" || matchQuery.data.status === "done")
+      ) {
+        setMode(matchQuery.data.mode);
+      }
       setMatch(matchQuery.data);
       if (matchQuery.data.status === "playing") {
         setPhase((p) => (p === "searching" ? "live" : p));

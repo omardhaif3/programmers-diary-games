@@ -31,7 +31,10 @@
 const ANSWER_MS = 10_000;
 const ROUND_MS = 13_500;
 const TOTAL_MS = ROUND_MS * 5;
-const COUNTDOWN_MS = 3_500;
+// VS countdown after pairing. 5s (not 3.5s) so the waiting player — who
+// learns about the match on their next poll — never loses Q1 time to
+// network/storage latency.
+const COUNTDOWN_MS = 5_000;
 const PUBLIC_FRESH_MS = 45_000;
 const CHALLENGE_FRESH_MS = 3 * 60_000;
 const ONLINE_FRESH_MS = 45_000;
@@ -264,10 +267,14 @@ if (!useRedis) {
 }
 
 async function redis(cmd) {
+  // Hard timeout: matchmaking actions are serialized, so one hung storage
+  // call would otherwise block every searching player behind it for
+  // minutes. Failing fast lets the client's refind loop retry instead.
   const res = await fetch(REDIS_URL, {
     method: "POST",
     headers: { Authorization: `Bearer ${REDIS_TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify(cmd),
+    signal: AbortSignal.timeout(8_000),
   });
   const body = await res.json();
   if (body.error) throw new Error(body.error);
@@ -338,6 +345,18 @@ const store = {
   async scard(k) {
     return useRedis ? redis(["SCARD", k]) : (memGet(k) || []).length;
   },
+  async srem(k, ...members) {
+    if (useRedis) await redis(["SREM", k, ...members]);
+    else mem.set(k, (memGet(k) || []).filter((x) => !members.includes(x)));
+  },
+  // One round trip for many keys — matchmaking scans must never pay a
+  // sequential GET per historical match (that made search take seconds
+  // and grow slower with every match ever played).
+  async mget(keys) {
+    if (!keys.length) return [];
+    if (useRedis) return redis(["MGET", ...keys]);
+    return keys.map((k) => memGet(k));
+  },
 };
 
 // Serialize matchmaking mutations within this process. With the in-memory
@@ -367,14 +386,40 @@ async function loadMatch(id) {
   const raw = await store.get(`gp:match:${id}`);
   return raw ? JSON.parse(raw) : null;
 }
-async function saveMatch(m) {
-  await store.set(`gp:match:${m.id}`, JSON.stringify(m));
-  await store.set(`gp:code:${m.code}`, String(m.id));
-  await store.sadd("gp:matches", String(m.id));
+// Short-lived scan cache: one findMatch call scans the match list several
+// times (cleanup, active room, merge, presence). Match actions are
+// serialized in-process, so a 1.5s cache invalidated on every save is safe
+// here; any cross-instance staleness heals via the client's refind loop.
+let matchesCache = { at: 0, list: null };
+
+async function saveMatch(m, index = false) {
+  m.updatedAt = now();
+  // Keep the scan cache warm: upsert in place instead of invalidating, so
+  // the several scans inside one action don't each reload from storage.
+  if (matchesCache.list) {
+    const i = matchesCache.list.findIndex((x) => x.id === m.id);
+    if (i >= 0) matchesCache.list[i] = m;
+    else matchesCache.list.push(m);
+  }
+  if (!index) {
+    // Hot path (polls, answers): one write. The code key and the scan
+    // index only change when the match is created.
+    await store.set(`gp:match:${m.id}`, JSON.stringify(m));
+    return;
+  }
+  await Promise.all([
+    store.set(`gp:match:${m.id}`, JSON.stringify(m)),
+    store.set(`gp:code:${m.code}`, String(m.id)),
+    store.sadd("gp:matches", String(m.id)),
+  ]);
 }
 async function allMatches() {
+  if (matchesCache.list && now() - matchesCache.at < 1_500) {
+    return matchesCache.list;
+  }
+  let out;
   if (!useRedis) {
-    const out = [];
+    out = [];
     for (const [k, v] of mem.entries()) {
       if (k.startsWith("gp:match:")) {
         try {
@@ -384,15 +429,23 @@ async function allMatches() {
         }
       }
     }
-    return out.sort((a, b) => a.id - b.id);
+  } else {
+    // Two round trips total (SMEMBERS + MGET), however many matches exist.
+    const ids = await store.smembers("gp:matches");
+    const raws = await store.mget(ids.map((id) => `gp:match:${id}`));
+    out = [];
+    for (const raw of raws) {
+      if (!raw) continue;
+      try {
+        out.push(JSON.parse(raw));
+      } catch {
+        /* ignore corrupt entry */
+      }
+    }
   }
-  const ids = await store.smembers("gp:matches");
-  const out = [];
-  for (const id of ids) {
-    const m = await loadMatch(id);
-    if (m) out.push(m);
-  }
-  return out.sort((a, b) => a.id - b.id);
+  out.sort((a, b) => a.id - b.id);
+  matchesCache = { at: now(), list: out };
+  return out;
 }
 
 function isFreshWaiting(m, at = now()) {
@@ -449,7 +502,11 @@ async function stateFor(m, token) {
     awarded: Boolean(m.awarded),
     questions: m.questions || [],
     questionsSource: m.questionsSource || null,
-    ...(await presenceCounts(m)),
+    // Presence is only shown on the setup/searching screens; skip the
+    // scan on the hot live-poll path so scores stay in step.
+    ...(m.status === "waiting"
+      ? await presenceCounts(m)
+      : { playersOnline: 0, searchingCount: 0, queuePosition: 0 }),
   };
 }
 const emptyState = () => ({
@@ -539,9 +596,11 @@ async function createMatch(args, kind) {
     },
     p2: null,
   };
-  await saveMatch(m);
-  if (kind === "public") await store.lpush("gp:queue", String(id));
-  await store.set(`gp:player:${args.token}`, String(id));
+  await Promise.all([
+    saveMatch(m, true),
+    kind === "public" ? store.lpush("gp:queue", String(id)) : Promise.resolve(),
+    store.set(`gp:player:${args.token}`, String(id)),
+  ]);
   return m;
 }
 
@@ -566,32 +625,79 @@ async function joinMatch(m, args) {
   // No set attached yet: stretch the VS countdown while questions
   // generate; attaching pulls the start back to attach-time + 2.5s.
   m.startedAt = now() + (m.questions ? COUNTDOWN_MS : QUESTIONS_WAIT_MS);
-  await saveMatch(m);
-  await store.lrem("gp:queue", String(m.id));
-  await store.set(`gp:player:${args.token}`, String(m.id));
+  await Promise.all([
+    saveMatch(m),
+    store.lrem("gp:queue", String(m.id)),
+    store.set(`gp:player:${args.token}`, String(m.id)),
+  ]);
   return m;
 }
 
 async function cancelWaiting(m) {
   if (m.status !== "waiting") return;
   m.status = "cancelled";
-  await saveMatch(m);
-  await store.lrem("gp:queue", String(m.id));
+  await Promise.all([saveMatch(m), store.lrem("gp:queue", String(m.id))]);
 }
 
-/** Expire waiting rooms whose owner stopped polling (closed tab, lost net). */
+/**
+ * Expire waiting rooms whose owner stopped polling (closed tab, lost
+ * net), settle matches both players abandoned after playing (so earned
+ * city points are not lost), and prune the scan index so matchmaking
+ * scans stay bounded however many matches have ever been played. Match
+ * records themselves are kept; only the index entry goes.
+ */
+let lastCleanupAt = 0;
 async function cleanupMatches() {
   const at = now();
-  for (const m of await allMatches()) {
-    if (m.status === "waiting" && !isFreshWaiting(m, at)) await cancelWaiting(m);
+  // Throttle: cleanup is housekeeping (expiry/pruning), and freshness is
+  // re-checked at pairing time, so running it on every search/poll only
+  // adds storage round trips in front of waiting players.
+  if (at - lastCleanupAt < 8_000) return;
+  lastCleanupAt = at;
+  const matches = await allMatches();
+  const byId = new Map(matches.map((m) => [String(m.id), m]));
+  const pruneIds = [];
+  for (const m of matches) {
+    if (m.status === "waiting" && !isFreshWaiting(m, at)) {
+      await cancelWaiting(m);
+    } else if (
+      m.status === "playing" &&
+      m.startedAt &&
+      at > m.startedAt + TOTAL_MS + 10 * 60_000
+    ) {
+      const played =
+        m.p1.answers.some((a) => a !== null) ||
+        (m.p2 && m.p2.answers.some((a) => a !== null));
+      if (played) await maybeFinalize(m);
+      else {
+        m.status = "cancelled";
+        await saveMatch(m);
+      }
+    }
+    if (
+      (m.status === "done" || m.status === "cancelled") &&
+      at - (m.updatedAt || m.createdAt || 0) > 10 * 60_000
+    ) {
+      pruneIds.push(String(m.id));
+    }
+  }
+  if (pruneIds.length) {
+    // One multi-member SREM: the first cleanup after a deploy may prune
+    // a long history, and the searching player must not pay per match.
+    await store.srem("gp:matches", ...pruneIds);
+    if (matchesCache.list) {
+      const gone = new Set(pruneIds);
+      matchesCache.list = matchesCache.list.filter((m) => !gone.has(String(m.id)));
+    }
   }
   // Prune queue ids that no longer point at a fresh public waiter.
   const queue = await store.lrange("gp:queue");
-  for (const id of queue) {
-    const m = await loadMatch(id);
-    if (!m || m.status !== "waiting" || m.kind !== "public") {
-      await store.lrem("gp:queue", String(id));
-    }
+  const staleQueue = queue.filter((id) => {
+    const m = byId.get(String(id));
+    return !m || m.status !== "waiting" || m.kind !== "public";
+  });
+  if (staleQueue.length) {
+    await Promise.all(staleQueue.map((id) => store.lrem("gp:queue", String(id))));
   }
 }
 
@@ -656,10 +762,12 @@ async function refreshWaiting(m, args, kind) {
   m.p1.city = args.city;
   m.p1.name = args.name || null;
   m.p1.lastSeen = now();
-  await saveMatch(m);
   await store.lrem("gp:queue", String(m.id));
-  if (kind === "public") await store.lpush("gp:queue", String(m.id));
-  await store.set(`gp:player:${args.token}`, String(m.id));
+  await Promise.all([
+    saveMatch(m),
+    kind === "public" ? store.lpush("gp:queue", String(m.id)) : Promise.resolve(),
+    store.set(`gp:player:${args.token}`, String(m.id)),
+  ]);
   return m;
 }
 
@@ -811,8 +919,13 @@ const actions = {
     const me = m.p1.token === args.token ? m.p1 : m.p2 && m.p2.token === args.token ? m.p2 : null;
     // Only the two participants may read a match (ids are sequential).
     if (!me) return emptyState();
-    me.lastSeen = now();
-    await saveMatch(m);
+    // Heartbeat at most every 5s (freshness window is 45s): polls run
+    // every 900ms per player under the matchmaking lock, and a storage
+    // write per poll queues searching players behind live ones.
+    if (m.status !== "done" && m.status !== "cancelled" && now() - me.lastSeen > 5_000) {
+      me.lastSeen = now();
+      await saveMatch(m);
+    }
     m = await maybeFinalize(m);
     return stateFor(m, args.token);
   },

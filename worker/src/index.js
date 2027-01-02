@@ -17,7 +17,10 @@
 const ANSWER_MS = 10_000;
 const ROUND_MS = 13_500;
 const TOTAL_MS = ROUND_MS * 5;
-const COUNTDOWN_MS = 3_500;
+// VS countdown after pairing. 5s (not 3.5s) so the waiting player — who
+// learns about the match on their next poll — never loses Q1 time to
+// network/storage latency.
+const COUNTDOWN_MS = 5_000;
 // A waiting room is matchable only while its owner keeps polling
 // (lastSeen freshness): closed tabs expire, active searchers never do.
 const PUBLIC_FRESH_MS = 45_000;
@@ -565,6 +568,19 @@ function cancelWaiting(s, m) {
 function cleanupMatches(s) {
   for (const m of Object.values(s.matches)) {
     if (m.status === "waiting" && !isFreshWaiting(m)) cancelWaiting(s, m);
+    // Settle matches both players abandoned after playing so earned city
+    // points still reach the leaderboard.
+    if (
+      m.status === "playing" &&
+      m.startedAt &&
+      now() > m.startedAt + TOTAL_MS + 10 * 60_000
+    ) {
+      const played =
+        m.p1.answers.some((a) => a !== null) ||
+        (m.p2 && m.p2.answers.some((a) => a !== null));
+      if (played) maybeFinalize(s, m);
+      else m.status = "cancelled";
+    }
   }
   s.queue = s.queue.filter(
     (id) => s.matches[id] && s.matches[id].status === "waiting" && s.matches[id].kind === "public",

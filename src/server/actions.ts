@@ -95,7 +95,10 @@ const matchStateResponse = z.object({
 const ANSWER_MS = 10_000;
 const ROUND_MS = 13_500;
 const TOTAL_MS = ROUND_MS * 5;
-const COUNTDOWN_MS = 3_500;
+// VS countdown after pairing. 5s (not 3.5s) so the waiting player — who
+// learns about the match on their next poll — never loses Q1 time to
+// network/storage latency.
+const COUNTDOWN_MS = 5_000;
 // When the second player joins before the question set is attached, the
 // VS countdown stretches to this long; attaching pulls the start back to
 // attach-time + 2.5s so both clients sync on the same questions.
@@ -938,7 +941,11 @@ async function loadMatch(ctx: Ctx, id: number): Promise<MatchRow | null> {
   return rows[0] ?? null;
 }
 
-/** Expire waiting rooms whose owner stopped polling (closed tab, lost net). */
+/**
+ * Expire waiting rooms whose owner stopped polling (closed tab, lost
+ * net), and settle matches both players abandoned after playing so the
+ * city points they earned still reach the leaderboard.
+ */
 async function cleanupMatches(ctx: Ctx, now: number): Promise<void> {
   const db = ctx.db<typeof schema>();
   const waiting = await db
@@ -947,6 +954,24 @@ async function cleanupMatches(ctx: Ctx, now: number): Promise<void> {
     .where(eq(schema.matches.status, "waiting"));
   for (const row of waiting) {
     if (!isFreshWaiting(row, now)) await cancelWaiting(ctx, row.id);
+  }
+  const playing = await db
+    .select()
+    .from(schema.matches)
+    .where(eq(schema.matches.status, "playing"));
+  for (const row of playing) {
+    if (!row.startedAt || now <= row.startedAt + TOTAL_MS + 10 * 60_000) continue;
+    const played =
+      parseAnswers(row.p1Answers).some((a) => a !== null) ||
+      parseAnswers(row.p2Answers).some((a) => a !== null);
+    if (played) {
+      await maybeFinalize(ctx, row, now);
+    } else {
+      await db
+        .update(schema.matches)
+        .set({ status: "cancelled", updatedAt: new Date() })
+        .where(and(eq(schema.matches.id, row.id), eq(schema.matches.status, "playing")));
+    }
   }
 }
 
